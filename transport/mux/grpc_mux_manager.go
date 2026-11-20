@@ -19,13 +19,9 @@ type ConnListener interface {
 	OnConnectionListUpdate(map[string]session.ManagedMuxSession)
 }
 
-// DesiredMuxCount is how many sessions a cluster definition asks for.
+// DesiredMuxCount is the total number of physical sessions required by both pools.
 func DesiredMuxCount(cd config.ClusterDefinition) int {
-	// sane default for existing configs
-	if cd.MuxCount == 0 {
-		return 10
-	}
-	return cd.MuxCount
+	return cd.EffectiveMuxPools().Total()
 }
 
 // NewGRPCMuxManager starts a MuxManager that will start a grpc.Server using the provided definition on every generated mux,

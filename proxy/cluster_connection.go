@@ -449,14 +449,22 @@ func createClient(
 		params := ka.Parameters()
 		clientOptions.Keepalive = &params
 	}
-
 	switch transportCfg.ConnectionType {
 	case config.ConnTypeTCP:
 		return buildTLSTCPClient(lifetime, transportCfg.TcpClient.ConnectionString, transportCfg.TcpClient.TLSConfig, directionLabel, clientOptions)
 	case config.ConnTypeMuxClient, config.ConnTypeMuxServer:
-		return grpcutil.NewMultiClientConn(lifetime, fmt.Sprintf("client-conn-%s", connectionName),
-			// TLS is handled by the mux connection, so tlsConfig will always be nil
-			grpcutil.MakeDialOptions(nil, metrics.GetGRPCClientMetrics(directionLabel), clientOptions)...)
+		pools := transportCfg.EffectiveMuxPools()
+		return grpcutil.NewPartitionedClientConn(lifetime, grpcutil.PartitionedClientConnOptions{
+			Name:              fmt.Sprintf("client-conn-%s", connectionName),
+			GeneralTarget:     pools.GeneralCount,
+			ReplicationTarget: pools.ReplicationCount,
+			IsReplication:     isReplicationMuxMethod,
+			GeneralDialOptions: clientDialOptions(
+				nil, directionLabel, string(grpcutil.MuxPoolGeneral), clientOptions),
+			ReplicationDialOptions: clientDialOptions(
+				nil, directionLabel, string(grpcutil.MuxPoolReplication), clientOptions),
+			ObservePoolState: newMuxPoolObserver(connectionName, directionLabel),
+		})
 	default:
 		return nil, errors.New("invalid connection type")
 	}
@@ -474,8 +482,12 @@ func createServer(lifetime context.Context, c serverConfiguration) (contextAware
 			return nil, nil, err
 		}
 		// The Mux manager needs to update its associated client
+		listener, ok := c.managedClient.conn.(mux.ConnListener)
+		if !ok {
+			return nil, nil, fmt.Errorf("mux client %T is not a connection listener", c.managedClient.conn)
+		}
 		muxMgr, err := mux.NewGRPCMuxManager(lifetime, c.name, c.clusterDefinition,
-			c.managedClient.conn.(*grpcutil.MultiClientConn), grpcServer, c.loggers.Get(LogMuxManager))
+			listener, grpcServer, c.loggers.Get(LogMuxManager))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -524,7 +536,7 @@ func buildTLSTCPClient(
 			return nil, fmt.Errorf("config error when creating tls config: %w", err)
 		}
 	}
-	client, err := grpc.NewClient(serverAddress, grpcutil.MakeDialOptions(parsedTLSCfg, metrics.GetGRPCClientMetrics(metricLabel), clientOptions)...)
+	client, err := grpc.NewClient(serverAddress, clientDialOptions(parsedTLSCfg, metricLabel, "", clientOptions)...)
 	if err != nil {
 		return nil, fmt.Errorf("could not create inbound client: %w", err)
 	}
@@ -533,6 +545,22 @@ func buildTLSTCPClient(
 		_ = client.Close()
 	})
 	return describableClientConn{client}, nil
+}
+
+func clientDialOptions(
+	tlsConfig *tls.Config,
+	direction string,
+	pool string,
+	clientOptions grpcutil.ClientOptions,
+) []grpc.DialOption {
+	dialOptions := grpcutil.MakeDialOptions(
+		tlsConfig,
+		metrics.GetGRPCClientMetrics(direction),
+		clientOptions,
+	)
+	return append(dialOptions, grpc.WithStatsHandler(
+		metrics.NewClientTransportWaitStatsHandler(direction, pool),
+	))
 }
 
 func (c *ClusterConnection) Start() {

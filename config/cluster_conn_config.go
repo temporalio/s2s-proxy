@@ -51,12 +51,20 @@ type (
 		TcpClient      TCPTLSInfo     `yaml:"tcpClient"`
 		TcpServer      TCPTLSInfo     `yaml:"tcpServer"`
 		MuxCount       int            `yaml:"muxCount"`
+		MuxPools       *MuxPoolConfig `yaml:"muxPools,omitempty"`
 		MuxAddressInfo TCPTLSInfo     `yaml:"muxAddressInfo"`
 		// Credentials controls which identity calls on this connection present to the cluster.
 		// Only the local cluster definition supports it.
 		Credentials *CredentialsConfig `yaml:"credentials"`
 		// Keepalive configures HTTP/2 keepalive on the gRPC client and server built from this definition.
 		Keepalive *KeepaliveConfig `yaml:"keepalive"`
+	}
+
+	// MuxPoolConfig reserves independent physical mux sessions for general and
+	// replication traffic. Both pools are required when the block is present.
+	MuxPoolConfig struct {
+		GeneralCount     int `yaml:"generalCount"`
+		ReplicationCount int `yaml:"replicationCount"`
 	}
 
 	CredentialsConfig struct {
@@ -122,11 +130,13 @@ func (c ClusterDefinition) CredentialIdentity() CredentialIdentity {
 	return c.Credentials.Identity
 }
 
-// Validate reports problems in this connection's config. Only the encryption, credentials
-// and keepalive blocks are covered so far; the checks NewProxy makes inline could move here.
+// Validate reports problems in this connection's transport, encryption,
+// credentials, and keepalive configuration.
 func (c *ClusterConnConfig) Validate() error {
 	return validation.Validate(
 		"",
+		validation.Nested("local", &c.Local),
+		validation.Nested("remote", &c.Remote),
 		validation.Nested("encryption", &c.EncryptionConfig),
 		validation.Nested("local.keepalive", c.Local.Keepalive),
 		validation.Nested("remote.keepalive", c.Remote.Keepalive),
@@ -152,4 +162,50 @@ func (c *ClusterConnConfig) Validate() error {
 			return nil
 		}),
 	)
+}
+
+func (c *ClusterDefinition) Validate() error {
+	rules := []validation.Rule{
+		validation.WhenNested(func() bool { return c.MuxPools != nil }, "muxPools", c.MuxPools),
+		validation.Field("muxCount", c.MuxCount, validation.GTE(0)),
+	}
+	if c.MuxPools != nil && c.ConnectionType != ConnTypeMuxClient && c.ConnectionType != ConnTypeMuxServer {
+		rules = append(rules, validation.Field("muxPools", c.MuxPools, func(*MuxPoolConfig) error {
+			return errors.New("is only supported for mux-client and mux-server connections")
+		}))
+	}
+	if c.MuxPools != nil && c.MuxCount != 0 {
+		rules = append(rules, validation.Field("muxCount", c.MuxCount, func(int) error {
+			return errors.New("cannot be set together with muxPools")
+		}))
+	}
+	return validation.Validate("", rules...)
+}
+
+func (c *MuxPoolConfig) Validate() error {
+	return validation.Validate(
+		"",
+		validation.Field("generalCount", c.GeneralCount, validation.GTE(1)),
+		validation.Field("replicationCount", c.ReplicationCount, validation.GTE(1)),
+	)
+}
+
+func (c MuxPoolConfig) Total() int {
+	return c.GeneralCount + c.ReplicationCount
+}
+
+// EffectiveMuxPools resolves explicit pool sizes and legacy muxCount values.
+// Validation must run before this method when values come from operator input.
+func (c ClusterDefinition) EffectiveMuxPools() MuxPoolConfig {
+	if c.MuxPools != nil {
+		return *c.MuxPools
+	}
+	total := c.MuxCount
+	if total == 0 {
+		total = 10
+	}
+	if total < 2 {
+		total = 2
+	}
+	return MuxPoolConfig{GeneralCount: 1, ReplicationCount: total - 1}
 }
