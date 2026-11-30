@@ -2,6 +2,14 @@ suite: test configmap
 templates:
   - configmap.yaml
 tests:
+  - it: should use independent mux pool defaults
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: |-
+            muxPools:
+              \s*generalCount: 2
+              \s*replicationCount: 10
   - it: should override s2s-proxy config
     set:
       configOverride:

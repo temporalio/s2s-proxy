@@ -63,7 +63,9 @@ data:
             certificatePath: /s2c-server-tls/tls.crt
             keyPath: /s2c-server-tls/tls.key
             remoteCAPath: ""
-        muxCount: 10
+        muxPools:
+          generalCount: 2
+          replicationCount: 10
       remoteClusterHealthCheck:
         listenAddress: 0.0.0.0:8234
         protocol: http
@@ -102,7 +104,6 @@ spec:
   selector:
     app.kubernetes.io/name: s2s-proxy
     app.kubernetes.io/instance: example
-
 ---
 # Source: s2s-proxy/templates/deployment.yaml
 apiVersion: apps/v1
