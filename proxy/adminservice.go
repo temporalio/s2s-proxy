@@ -45,8 +45,8 @@ type (
 		routingParameters  RoutingParameters
 		lifetime           context.Context
 
-		failoverVersionClustersMu     sync.Mutex
-		cachedFailoverVersionClusters *failoverVersionClusters
+		clusterPairMu     sync.Mutex
+		cachedClusterPair *clusterPair
 	}
 	AdminServiceOverrides struct {
 		// RewriteNamespaceFailoverVersion maps namespace failover versions between

@@ -13,15 +13,15 @@ import (
 )
 
 // Source S (IFV 1, FVI 7) sends namespace metadata to target C (IFV 2, FVI 10).
-func testFailoverVersionClusters() failoverVersionClusters {
-	return failoverVersionClusters{
-		source: clusterVersionInfo{name: "self-hosted", initialFailoverVersion: 1, increment: 7},
-		target: clusterVersionInfo{name: "cloud", initialFailoverVersion: 2, increment: 10},
+func testClusterPair() clusterPair {
+	return clusterPair{
+		source: clusterInfo{name: "self-hosted", initialFailoverVersion: 1, failoverVersionIncrement: 7},
+		target: clusterInfo{name: "cloud", initialFailoverVersion: 2, failoverVersionIncrement: 10},
 	}
 }
 
 func TestFailoverVersionRewrite(t *testing.T) {
-	c := testFailoverVersionClusters()
+	c := testClusterPair()
 	for _, tc := range []struct {
 		name     string
 		in, want int64
@@ -42,7 +42,7 @@ func TestFailoverVersionRewrite(t *testing.T) {
 	}
 
 	// Reverse direction: C computes 21 for S; 22 would read as C's own, so 29.
-	reverse := failoverVersionClusters{source: c.target, target: c.source}
+	reverse := clusterPair{source: c.target, target: c.source}
 	got, err := reverse.rewrite(21)
 	require.NoError(t, err)
 	require.EqualValues(t, 29, got)
@@ -51,10 +51,10 @@ func TestFailoverVersionRewrite(t *testing.T) {
 // Every rewritten version is higher, owned by the target, never owned by the
 // source, and passes the ownership check while the target is active.
 func TestFailoverVersionRewriteGuarantees(t *testing.T) {
-	for _, c := range []failoverVersionClusters{
-		testFailoverVersionClusters(),
-		{source: clusterVersionInfo{"a", 3, 12}, target: clusterVersionInfo{"b", 7, 1000}},
-		{source: clusterVersionInfo{"a", 1, 10}, target: clusterVersionInfo{"b", 2, 1000000}},
+	for _, c := range []clusterPair{
+		testClusterPair(),
+		{source: clusterInfo{"a", 3, 12}, target: clusterInfo{"b", 7, 1000}},
+		{source: clusterInfo{"a", 1, 10}, target: clusterInfo{"b", 2, 1000000}},
 	} {
 		for v := int64(1); v < 5000; v++ {
 			got, err := c.rewrite(v)
@@ -71,7 +71,7 @@ func TestFailoverVersionRewriteGuarantees(t *testing.T) {
 }
 
 func TestFailoverVersionCheckOwnership(t *testing.T) {
-	c := testFailoverVersionClusters()
+	c := testClusterPair()
 	both := []string{"self-hosted", "cloud"}
 	for _, tc := range []struct {
 		name     string
@@ -111,9 +111,9 @@ func TestFailoverVersionCollisionPossible(t *testing.T) {
 		{"equal increments", 1, 10, 2, 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := failoverVersionClusters{
-				source: clusterVersionInfo{"s", tc.sourceIFV, tc.sourceFVI},
-				target: clusterVersionInfo{"t", tc.targetIFV, tc.targetFVI},
+			c := clusterPair{
+				source: clusterInfo{"s", tc.sourceIFV, tc.sourceFVI},
+				target: clusterInfo{"t", tc.targetIFV, tc.targetFVI},
 			}
 			require.Equal(t, tc.want, c.collisionPossible())
 			// Cross-check against a brute-force search over one lcm period.
@@ -126,13 +126,13 @@ func TestFailoverVersionCollisionPossible(t *testing.T) {
 	}
 }
 
-func TestNewFailoverVersionClusters(t *testing.T) {
+func TestNewClusterPair(t *testing.T) {
 	describe := func(name string, ifv, fvi int64) *adminservice.DescribeClusterResponse {
 		return &adminservice.DescribeClusterResponse{ClusterName: name, InitialFailoverVersion: ifv, FailoverVersionIncrement: fvi}
 	}
-	c, err := newFailoverVersionClusters(describe("self-hosted", 1, 7), describe("cloud", 2, 10))
+	c, err := newClusterPair(describe("self-hosted", 1, 7), describe("cloud", 2, 10))
 	require.NoError(t, err)
-	require.Equal(t, testFailoverVersionClusters(), c)
+	require.Equal(t, testClusterPair(), c)
 	for _, tc := range []struct {
 		name           string
 		source, target *adminservice.DescribeClusterResponse
@@ -144,7 +144,7 @@ func TestNewFailoverVersionClusters(t *testing.T) {
 		{"same cluster", describe("cloud", 1, 7), describe("cloud", 2, 10)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := newFailoverVersionClusters(tc.source, tc.target)
+			_, err := newClusterPair(tc.source, tc.target)
 			require.Error(t, err)
 		})
 	}
