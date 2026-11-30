@@ -5,11 +5,33 @@ import (
 	"math"
 )
 
-// NamespaceFailoverVersionRewrite is an opt-in migration prototype. Names are
+// NamespaceFailoverVersionRewrite maps namespace failover versions between
+// clusters with different failover version increments during a namespace
+// handover. Inbound rules apply to namespace metadata sent to the remote
+// cluster; outbound rules apply to metadata sent to the local cluster. Names are
 // matched as returned by the upstream cluster, before response translation.
 type NamespaceFailoverVersionRewrite struct {
+	// Enabled turns the rewrite and its ownership checks on. Rules are validated
+	// even when disabled.
+	Enabled  bool                           `yaml:"enabled"`
 	Inbound  []NamespaceFailoverVersionRule `yaml:"inbound"`
 	Outbound []NamespaceFailoverVersionRule `yaml:"outbound"`
+}
+
+// InboundRules returns the inbound rules, or nil when the rewrite is disabled.
+func (c NamespaceFailoverVersionRewrite) InboundRules() []NamespaceFailoverVersionRule {
+	if !c.Enabled {
+		return nil
+	}
+	return c.Inbound
+}
+
+// OutboundRules returns the outbound rules, or nil when the rewrite is disabled.
+func (c NamespaceFailoverVersionRewrite) OutboundRules() []NamespaceFailoverVersionRule {
+	if !c.Enabled {
+		return nil
+	}
+	return c.Outbound
 }
 
 type NamespaceFailoverVersionRule struct {
@@ -19,7 +41,7 @@ type NamespaceFailoverVersionRule struct {
 	SourceIncrement              int64  `yaml:"sourceIncrement"`
 	TargetInitialFailoverVersion int64  `yaml:"targetInitialFailoverVersion"`
 	TargetIncrement              int64  `yaml:"targetIncrement"`
-	// MinVersion excludes epochs before this migration attempt.
+	// MinVersion excludes versions from before this migration.
 	MinVersion int64 `yaml:"minVersion"`
 }
 

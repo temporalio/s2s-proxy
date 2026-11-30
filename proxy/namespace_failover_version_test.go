@@ -15,7 +15,7 @@ import (
 )
 
 func testFailoverRule() config.NamespaceFailoverVersionRule {
-	return config.NamespaceFailoverVersionRule{Namespace: "prototype", TargetCluster: "cloud", SourceInitialFailoverVersion: 1, SourceIncrement: 7, TargetInitialFailoverVersion: 2, TargetIncrement: 10, MinVersion: 9}
+	return config.NamespaceFailoverVersionRule{Namespace: "migration", TargetCluster: "cloud", SourceInitialFailoverVersion: 1, SourceIncrement: 7, TargetInitialFailoverVersion: 2, TargetIncrement: 10, MinVersion: 9}
 }
 
 func TestRewriteFailoverVersion(t *testing.T) {
@@ -102,14 +102,14 @@ func (s *adminserviceSuite) TestNamespaceFailoverRewriteBothRetrievalPaths() {
 		return []*replicationpb.FailoverStatus{{FailoverVersion: 8}, {FailoverVersion: 9}}
 	}
 	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceFailoverVersionRules: []config.NamespaceFailoverVersionRule{rule}}}, &ReplicationStreamObserver{})
-	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "prototype"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "cloud"}, FailoverVersion: 9, FailoverHistory: makeHistory()}
+	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "cloud"}, FailoverVersion: 9, FailoverHistory: makeHistory()}
 	s.adminClientMock.EXPECT().GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{}).Return(getResp, nil)
 	got, err := server.GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{})
 	s.NoError(err)
 	s.EqualValues(12, got.FailoverVersion)
 	s.EqualValues(8, got.FailoverHistory[0].FailoverVersion)
 	s.EqualValues(12, got.FailoverHistory[1].FailoverVersion)
-	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "prototype"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "cloud"}, FailoverVersion: 9, FailoverHistory: makeHistory()}
+	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "cloud"}, FailoverVersion: 9, FailoverHistory: makeHistory()}
 	untouched := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "other"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "cloud"}, FailoverVersion: 9}
 	resp := &adminservice.GetNamespaceReplicationMessagesResponse{Messages: &replicationspb.ReplicationMessages{ReplicationTasks: []*replicationspb.ReplicationTask{{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: attrs}}, {Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: untouched}}}}}
 	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(resp, nil)
@@ -124,13 +124,13 @@ func (s *adminserviceSuite) TestNamespaceFailoverVersionCollisionRejected() {
 	rule := testFailoverRule()
 	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceFailoverVersionRules: []config.NamespaceFailoverVersionRule{rule}}}, &ReplicationStreamObserver{})
 	// 22 is source-owned (22 % 7 == 1) but the target would also read it as its own (22 % 10 == 2).
-	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "prototype"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted"}, FailoverVersion: 22}
+	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted"}, FailoverVersion: 22}
 	resp := &adminservice.GetNamespaceReplicationMessagesResponse{Messages: &replicationspb.ReplicationMessages{ReplicationTasks: []*replicationspb.ReplicationTask{{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: attrs}}}}}
 	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(resp, nil)
 	_, err := server.GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{})
 	s.ErrorContains(err, "collides")
 
-	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "prototype"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted"}, FailoverVersion: 22}
+	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted"}, FailoverVersion: 22}
 	s.adminClientMock.EXPECT().GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{}).Return(getResp, nil)
 	_, err = server.GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{})
 	s.ErrorContains(err, "collides")

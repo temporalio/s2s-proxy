@@ -57,3 +57,13 @@ func TestNativeVersionCollisionPossible(t *testing.T) {
 		})
 	}
 }
+
+func TestNamespaceFailoverVersionRewriteEnabled(t *testing.T) {
+	rule := NamespaceFailoverVersionRule{Namespace: "migration", TargetCluster: "cloud", SourceInitialFailoverVersion: 1, SourceIncrement: 7, TargetInitialFailoverVersion: 2, TargetIncrement: 10, MinVersion: 9}
+	rewrite := NamespaceFailoverVersionRewrite{Inbound: []NamespaceFailoverVersionRule{rule}, Outbound: []NamespaceFailoverVersionRule{rule}}
+	require.Nil(t, rewrite.InboundRules())
+	require.Nil(t, rewrite.OutboundRules())
+	rewrite.Enabled = true
+	require.Equal(t, []NamespaceFailoverVersionRule{rule}, rewrite.InboundRules())
+	require.Equal(t, []NamespaceFailoverVersionRule{rule}, rewrite.OutboundRules())
+}

@@ -21,13 +21,12 @@ func ownsFailoverVersion(version, initialFailoverVersion, increment int64) bool 
 	return version%increment == initialFailoverVersion
 }
 
-// rewriteFailoverVersion preserves native target epochs and historical source
-// epochs. Only source-generated target-owned epochs are mapped. The mapping is
-// stateless, deterministic and idempotent; it never changes workflow payloads.
+// rewriteFailoverVersion maps a version the source computed for the target to
+// the next version the target owns. Versions the target already owns and
+// versions below MinVersion are preserved. The mapping is stateless,
+// deterministic and idempotent; it never changes workflow payloads. The rule
+// must already be validated.
 func rewriteFailoverVersion(v int64, r config.NamespaceFailoverVersionRule) (int64, error) {
-	if err := (config.NamespaceFailoverVersionRewrite{Inbound: []config.NamespaceFailoverVersionRule{r}}).Validate(); err != nil {
-		return 0, err
-	}
 	if v < r.MinVersion || ownsFailoverVersion(v, r.TargetInitialFailoverVersion, r.TargetIncrement) || v%r.SourceIncrement != r.TargetInitialFailoverVersion {
 		return v, nil
 	}

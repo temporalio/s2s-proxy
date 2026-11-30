@@ -241,7 +241,7 @@ func newClusterConnection(
 		saTranslations:             saTranslations.Inverse(),
 		overrides: AdminServiceOverrides{
 			FVI:                           connConfig.FVITranslation.Local,
-			NamespaceFailoverVersionRules: connConfig.NamespaceFailoverVersionRewrite.Inbound,
+			NamespaceFailoverVersionRules: connConfig.NamespaceFailoverVersionRewrite.InboundRules(),
 			ReplicationEndpoint:           connConfig.ReplicationEndpoint,
 			CustomSearchAttributeAliases:  connConfig.CustomSearchAttributeAliases,
 		},
@@ -268,7 +268,7 @@ func newClusterConnection(
 		callerNamesLocalNamespaces: true,
 		nsTranslations:             nsTranslations,
 		saTranslations:             saTranslations,
-		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, NamespaceFailoverVersionRules: connConfig.NamespaceFailoverVersionRewrite.Outbound},
+		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, NamespaceFailoverVersionRules: connConfig.NamespaceFailoverVersionRewrite.OutboundRules()},
 		shardCountConfig:           connConfig.ShardCountConfig,
 		loggers:                    cc.loggers,
 		shardManager:               cc.shardManager,
