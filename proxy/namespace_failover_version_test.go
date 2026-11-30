@@ -54,6 +54,48 @@ func TestRewriteFailoverVersion(t *testing.T) {
 	require.Error(t, err)
 }
 
+// Every rewritten version is higher, target-owned, and never read by the source
+// as its own; it always passes the ownership guard with the target active.
+func TestRewriteFailoverVersionGuarantees(t *testing.T) {
+	r := testFailoverRule()
+	r.MinVersion = 1
+	for v := int64(1); v < 5000; v++ {
+		got, err := rewriteFailoverVersion(v, r)
+		require.NoError(t, err)
+		if got == v {
+			continue
+		}
+		require.Greater(t, got, v)
+		require.True(t, ownsFailoverVersion(got, r.TargetInitialFailoverVersion, r.TargetIncrement))
+		require.False(t, ownsFailoverVersion(got, r.SourceInitialFailoverVersion, r.SourceIncrement))
+		require.NoError(t, checkFailoverVersionOwnership(r.Namespace, r.TargetCluster, got, r))
+	}
+}
+
+func TestCheckFailoverVersionOwnership(t *testing.T) {
+	r := testFailoverRule()
+	for _, tc := range []struct {
+		name    string
+		active  string
+		version int64
+		wantErr string
+	}{
+		{"target active and owns", "cloud", 12, ""},
+		{"source active, target reads unknown", "self-hosted", 29, ""},
+		{"source active, target reads as its own", "self-hosted", 22, "collides"},
+		{"target active without owning", "cloud", 9, "not owned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkFailoverVersionOwnership(r.Namespace, tc.active, tc.version, r)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func (s *adminserviceSuite) TestNamespaceFailoverRewriteBothRetrievalPaths() {
 	rule := testFailoverRule()
 	makeHistory := func() []*replicationpb.FailoverStatus {
@@ -76,4 +118,20 @@ func (s *adminserviceSuite) TestNamespaceFailoverRewriteBothRetrievalPaths() {
 	s.EqualValues(12, attrs.FailoverVersion)
 	s.EqualValues(12, attrs.FailoverHistory[1].FailoverVersion)
 	s.EqualValues(9, untouched.FailoverVersion)
+}
+
+func (s *adminserviceSuite) TestNamespaceFailoverVersionCollisionRejected() {
+	rule := testFailoverRule()
+	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceFailoverVersionRules: []config.NamespaceFailoverVersionRule{rule}}}, &ReplicationStreamObserver{})
+	// 22 is source-owned (22 % 7 == 1) but the target would also read it as its own (22 % 10 == 2).
+	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "prototype"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted"}, FailoverVersion: 22}
+	resp := &adminservice.GetNamespaceReplicationMessagesResponse{Messages: &replicationspb.ReplicationMessages{ReplicationTasks: []*replicationspb.ReplicationTask{{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: attrs}}}}}
+	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(resp, nil)
+	_, err := server.GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{})
+	s.ErrorContains(err, "collides")
+
+	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "prototype"}, ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted"}, FailoverVersion: 22}
+	s.adminClientMock.EXPECT().GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{}).Return(getResp, nil)
+	_, err = server.GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{})
+	s.ErrorContains(err, "collides")
 }

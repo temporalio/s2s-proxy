@@ -70,7 +70,7 @@ func NewAdminServiceProxyServer(
 	shardManager ShardManager,
 	lifetime context.Context,
 ) adminservice.AdminServiceServer {
-	return &adminServiceProxyServer{
+	s := &adminServiceProxyServer{
 		shardManager:       shardManager,
 		adminClient:        adminClient,
 		adminClientReverse: adminClientReverse,
@@ -83,6 +83,8 @@ func NewAdminServiceProxyServer(
 		routingParameters:  routingParameters,
 		lifetime:           lifetime,
 	}
+	s.warnNativeVersionCollisions()
+	return s
 }
 
 func (s *adminServiceProxyServer) AddOrUpdateRemoteCluster(ctx context.Context, in0 *adminservice.AddOrUpdateRemoteClusterRequest) (resp *adminservice.AddOrUpdateRemoteClusterResponse, err error) {
