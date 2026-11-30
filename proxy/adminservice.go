@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/server/api/adminservice/v1"
@@ -43,9 +44,14 @@ type (
 		lcmParameters      LCMParameters
 		routingParameters  RoutingParameters
 		lifetime           context.Context
+
+		failoverVersionClustersMu     sync.Mutex
+		cachedFailoverVersionClusters *failoverVersionClusters
 	}
 	AdminServiceOverrides struct {
-		NamespaceFailoverVersionRules []config.NamespaceFailoverVersionRule
+		// RewriteNamespaceFailoverVersion maps namespace failover versions between
+		// clusters with different failover version increments.
+		RewriteNamespaceFailoverVersion bool
 		// Failover Version Increment. Overrides the value returned by DescribeCluster.
 		FVI                 int64
 		ReplicationEndpoint string
@@ -70,7 +76,7 @@ func NewAdminServiceProxyServer(
 	shardManager ShardManager,
 	lifetime context.Context,
 ) adminservice.AdminServiceServer {
-	s := &adminServiceProxyServer{
+	return &adminServiceProxyServer{
 		shardManager:       shardManager,
 		adminClient:        adminClient,
 		adminClientReverse: adminClientReverse,
@@ -83,8 +89,6 @@ func NewAdminServiceProxyServer(
 		routingParameters:  routingParameters,
 		lifetime:           lifetime,
 	}
-	s.warnNativeVersionCollisions()
-	return s
 }
 
 func (s *adminServiceProxyServer) AddOrUpdateRemoteCluster(ctx context.Context, in0 *adminservice.AddOrUpdateRemoteClusterRequest) (resp *adminservice.AddOrUpdateRemoteClusterResponse, err error) {
@@ -222,7 +226,7 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	if err != nil {
 		return nil, err
 	}
-	if err := s.rewriteNamespaceFailoverVersion(resp.GetInfo().GetName(), resp.GetReplicationConfig().GetActiveClusterName(), &resp.FailoverVersion, resp.GetFailoverHistory()); err != nil {
+	if err := s.rewriteNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), &resp.FailoverVersion, resp.GetFailoverHistory()); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -240,7 +244,7 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 			if attrs == nil {
 				continue
 			}
-			if err := s.rewriteNamespaceFailoverVersion(attrs.GetInfo().GetName(), attrs.GetReplicationConfig().GetActiveClusterName(), &attrs.FailoverVersion, attrs.GetFailoverHistory()); err != nil {
+			if err := s.rewriteNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), &attrs.FailoverVersion, attrs.GetFailoverHistory()); err != nil {
 				return nil, err
 			}
 		}

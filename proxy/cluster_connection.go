@@ -240,10 +240,10 @@ func newClusterConnection(
 		nsTranslations:             nsTranslations.Inverse(),
 		saTranslations:             saTranslations.Inverse(),
 		overrides: AdminServiceOverrides{
-			FVI:                           connConfig.FVITranslation.Local,
-			NamespaceFailoverVersionRules: connConfig.NamespaceFailoverVersionRewrite.InboundRules(),
-			ReplicationEndpoint:           connConfig.ReplicationEndpoint,
-			CustomSearchAttributeAliases:  connConfig.CustomSearchAttributeAliases,
+			FVI:                             connConfig.FVITranslation.Local,
+			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
+			ReplicationEndpoint:             connConfig.ReplicationEndpoint,
+			CustomSearchAttributeAliases:    connConfig.CustomSearchAttributeAliases,
 		},
 		// TODO: There is no test checking that ACLPolicy isn't accidentally dropped
 		aclPolicy:         connConfig.ACLPolicy,
@@ -268,7 +268,7 @@ func newClusterConnection(
 		callerNamesLocalNamespaces: true,
 		nsTranslations:             nsTranslations,
 		saTranslations:             saTranslations,
-		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, NamespaceFailoverVersionRules: connConfig.NamespaceFailoverVersionRewrite.OutboundRules()},
+		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled},
 		shardCountConfig:           connConfig.ShardCountConfig,
 		loggers:                    cc.loggers,
 		shardManager:               cc.shardManager,

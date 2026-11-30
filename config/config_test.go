@@ -99,10 +99,7 @@ func TestBasic(t *testing.T) {
 	cc := proxyConfig.ClusterConnections[0]
 	require.Equal(t, "127.0.0.1:9002", cc.ReplicationEndpoint)
 	require.Equal(t, IntMapping{Local: 100, Remote: 1000000}, cc.FVITranslation)
-	require.False(t, cc.NamespaceFailoverVersionRewrite.Enabled)
-	require.Len(t, cc.NamespaceFailoverVersionRewrite.Inbound, 1)
-	require.Equal(t, "namespace1", cc.NamespaceFailoverVersionRewrite.Inbound[0].Namespace)
-	require.NoError(t, cc.NamespaceFailoverVersionRewrite.Validate())
+	require.True(t, cc.NamespaceFailoverVersionRewrite.Enabled)
 	require.NotNil(t, cc.ACLPolicy)
 	require.Contains(t, cc.ACLPolicy.AllowedMethods.AdminService, "AddOrUpdateRemoteCluster")
 	require.Contains(t, cc.ACLPolicy.AllowedMethods.AdminService, "StreamWorkflowReplicationMessages")

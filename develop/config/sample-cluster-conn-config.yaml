@@ -86,15 +86,7 @@ clusterConnections:
       remote: 1000000
     # See docs/namespace-failover-version-rewrite.md
     namespaceFailoverVersionRewrite:
-      enabled: false
-      inbound:
-        - namespace: "namespace1"
-          targetCluster: "remote-cluster"
-          sourceInitialFailoverVersion: 1
-          sourceIncrement: 100
-          targetInitialFailoverVersion: 2
-          targetIncrement: 1000000
-          minVersion: 1
+      enabled: true
     replicationEndpoint: "127.0.0.1:9002"
     namespaceTranslation:
       mappings:

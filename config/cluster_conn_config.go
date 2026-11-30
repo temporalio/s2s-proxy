@@ -123,15 +123,12 @@ func (c ClusterDefinition) CredentialIdentity() CredentialIdentity {
 	return c.Credentials.Identity
 }
 
-// Validate reports problems in the encryption, credentials, keepalive and
-// namespace failover rewrite blocks. Other checks remain inline in NewProxy.
+// Validate reports problems in the encryption, credentials and keepalive
+// blocks. Other checks remain inline in NewProxy.
 func (c *ClusterConnConfig) Validate() error {
 	return validation.Validate(
 		"",
 		validation.Nested("encryption", &c.EncryptionConfig),
-		validation.Field("namespaceFailoverVersionRewrite", c.NamespaceFailoverVersionRewrite, func(rewrite NamespaceFailoverVersionRewrite) error {
-			return rewrite.Validate()
-		}),
 		validation.Nested("local.keepalive", c.Local.Keepalive),
 		validation.Nested("remote.keepalive", c.Remote.Keepalive),
 		validation.Field("local.credentials.identity", c.Local, func(local ClusterDefinition) error {
