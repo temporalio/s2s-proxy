@@ -2,11 +2,18 @@
 
 Temporal clusters identify which cluster owns a failover version with `version % failoverVersionIncrement == initialFailoverVersion`. When two clusters use different increments, the version the source computes for the target during a namespace handover is not one the target recognizes as its own. The target then rejects writes with `NamespaceNotActive` (for example, `unknown-cluster-9`).
 
-The namespace failover version rewrite fixes this at the proxy. For configured namespaces, it maps that version to the next version the target owns, in both `GetNamespaceReplicationMessages` and `GetNamespace` responses. It does not change Temporal server code or workflow history.
+The namespace failover version rewrite fixes this at the proxy. When it is enabled on a cluster connection, the proxy maps that version to the next version the target owns, in both `GetNamespaceReplicationMessages` and `GetNamespace` responses. It does not change Temporal server code or workflow history.
 
 ## Configuration
 
-Enable it on the cluster connection between the two clusters:
+The examples in this document use two clusters:
+
+| Cluster | Initial failover version (IFV) | Failover version increment (FVI) | Versions it owns (`v % FVI == IFV`) |
+| --- | --- | --- | --- |
+| S (self-hosted, local) | 1 | 7 | 1, 8, 15, 22, 29, ... |
+| C (Cloud, remote) | 2 | 10 | 2, 12, 22, 32, ... |
+
+Enable the rewrite on the cluster connection between the two clusters. Here the proxy's local cluster is S and its remote cluster is C:
 
 ```yaml
 clusterConnections:
@@ -32,12 +39,16 @@ In each direction, the source is the cluster answering the request and the targe
 
 **Rewrite.** When the target is active but does not own the version, the version becomes the smallest version above it that the target owns. Candidates the source would read as its own are skipped.
 
-| Handover | Source computes | Target receives |
-| --- | --- | --- |
-| S → C | 9 (`9 % 10 = 9`, unknown on C) | 12 (`12 % 10 = 2`, C) |
-| C → S | 21 (`21 % 7 = 0`, unknown on S) | 29; 22 is skipped because `22 % 10 = 2` would read as C's own |
+For S and C above, with the namespace starting active on S at version 8:
 
-Versions the target already owns are returned unchanged, so retries and repeated reads are idempotent, and nothing is rewritten when both clusters use the same increment. The rewrite does not depend on how the source computed the version, so it works for any initial versions.
+| Handover | Source computes, with its own FVI | Target receives |
+| --- | --- | --- |
+| S → C | 9, the next version after 8 that S assigns to C (`9 % 7 = 2`). C cannot own it: `9 % 10 = 9`. | 12. C owns it (`12 % 10 = 2`) and S does not (`12 % 7 = 5`). |
+| C → S | 21, the next version after 12 that C assigns to S (`21 % 10 = 1`). S cannot own it: `21 % 7 = 0`. | 29. S owns it (`29 % 7 = 1`) and C does not (`29 % 10 = 9`). The first candidate, 22, is skipped because C would also own it (`22 % 10 = 2`). |
+
+Versions the target already owns are returned unchanged, so retries and repeated reads are idempotent, and nothing is rewritten when both clusters use the same increment.
+
+The rewrite depends only on the namespace's state, not on which message carries it or how the source computed the version. A namespace record can describe the same handover more than once: in the handover task, in later namespace tasks from the source, which keeps its own lower version, and in `GetNamespace` responses used for refresh. Each gets the same answer. Because the trigger is "the target is active but does not own the version", it works for any initial versions. It also repairs an active target holding a version from some other origin, keeping the namespace writable instead of leaving it unusable. Every rewrite is logged with the original and new version.
 
 **Failover history.** Only the last history entry is rewritten, and only when it records the version being rewritten. Earlier entries are left as they are, so the history keeps its order and stays one-to-one. Mapping each entry on its own could reorder or merge entries.
 
