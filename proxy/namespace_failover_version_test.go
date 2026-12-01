@@ -20,81 +20,160 @@ func testClusterPair() clusterPair {
 	}
 }
 
-func TestFailoverVersionRewrite(t *testing.T) {
+func replicationConfig(active string, clusters ...string) *replicationpb.NamespaceReplicationConfig {
+	rc := &replicationpb.NamespaceReplicationConfig{ActiveClusterName: active}
+	for _, c := range clusters {
+		rc.Clusters = append(rc.Clusters, &replicationpb.ClusterReplicationConfig{ClusterName: c})
+	}
+	return rc
+}
+
+func failoverHistory(versions ...int64) []*replicationpb.FailoverStatus {
+	h := make([]*replicationpb.FailoverStatus, len(versions))
+	for i, v := range versions {
+		h[i] = &replicationpb.FailoverStatus{FailoverVersion: v}
+	}
+	return h
+}
+
+func historyVersions(h []*replicationpb.FailoverStatus) []int64 {
+	out := make([]int64, len(h))
+	for i, s := range h {
+		out[i] = s.GetFailoverVersion()
+	}
+	return out
+}
+
+func TestFailoverVersionPlanRewrite(t *testing.T) {
 	c := testClusterPair()
 	for _, tc := range []struct {
 		name     string
+		active   string
 		in, want int64
 	}{
-		{"source cutover to target", 9, 12},
-		{"source-owned version", 8, 8},
-		{"target-owned version is idempotent", 12, 12},
-		{"skip candidate the source owns", 16, 32},
+		{"source cutover to target", "cloud", 9, 12},
+		{"target-owned version is idempotent", "cloud", 12, 12},
+		{"skip candidate the source owns", "cloud", 16, 32},
+		{"source active is unchanged", "self-hosted", 8, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := c.rewrite(tc.in)
+			rc := replicationConfig(tc.active, "self-hosted", "cloud")
+			p, err := c.plan("migration", rc, tc.in, nil)
 			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-			again, err := c.rewrite(got)
+			require.Empty(t, p.outOfScope)
+			require.Equal(t, tc.want, p.to)
+			again, err := c.plan("migration", rc, p.to, nil)
 			require.NoError(t, err)
-			require.Equal(t, got, again)
+			require.Equal(t, p.to, again.to)
 		})
 	}
 
 	// Reverse direction: C computes 21 for S; 22 would read as C's own, so 29.
 	reverse := clusterPair{source: c.target, target: c.source}
-	got, err := reverse.rewrite(21)
+	p, err := reverse.plan("migration", replicationConfig("self-hosted", "self-hosted", "cloud"), 21, nil)
 	require.NoError(t, err)
-	require.EqualValues(t, 29, got)
+	require.EqualValues(t, 29, p.to)
 }
 
-// Every rewritten version is higher, owned by the target, never owned by the
-// source, and passes the ownership check while the target is active.
-func TestFailoverVersionRewriteGuarantees(t *testing.T) {
+// Any version the active target does not own is rewritten to a higher version
+// the target owns and the source does not, so the plan never rejects it.
+func TestFailoverVersionPlanGuarantees(t *testing.T) {
 	for _, c := range []clusterPair{
 		testClusterPair(),
 		{source: clusterInfo{"a", 3, 12}, target: clusterInfo{"b", 7, 1000}},
 		{source: clusterInfo{"a", 1, 10}, target: clusterInfo{"b", 2, 1000000}},
+		// Target initial version is not below the source increment.
+		{source: clusterInfo{"a", 1, 10}, target: clusterInfo{"b", 10, 20}},
 	} {
+		rc := replicationConfig(c.target.name, c.source.name, c.target.name)
 		for v := int64(1); v < 5000; v++ {
-			got, err := c.rewrite(v)
+			p, err := c.plan("ns", rc, v, nil)
 			require.NoError(t, err)
-			if got == v {
-				continue
+			require.GreaterOrEqual(t, p.to, v)
+			require.True(t, c.target.owns(p.to))
+			if p.to != v {
+				require.False(t, c.source.owns(p.to))
 			}
-			require.Greater(t, got, v)
-			require.True(t, c.target.owns(got))
-			require.False(t, c.source.owns(got))
-			require.NoError(t, c.checkOwnership("ns", c.target.name, []string{c.source.name, c.target.name}, got))
 		}
 	}
 }
 
-func TestFailoverVersionCheckOwnership(t *testing.T) {
+// The source cannot detect a cutover by remainder when the target's initial
+// version is not below the source increment; the plan rewrites it anyway.
+func TestFailoverVersionPlanLargeTargetInitialVersion(t *testing.T) {
+	c := clusterPair{source: clusterInfo{"self-hosted", 1, 10}, target: clusterInfo{"cloud", 10, 20}}
+	// The source computes 11/10*10+10 = 20 for the target; 20 % 20 == 0.
+	p, err := c.plan("migration", replicationConfig("cloud", "self-hosted", "cloud"), 20, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 30, p.to)
+}
+
+func TestFailoverVersionPlanScope(t *testing.T) {
 	c := testClusterPair()
-	both := []string{"self-hosted", "cloud"}
 	for _, tc := range []struct {
-		name     string
-		active   string
-		clusters []string
-		version  int64
-		wantErr  string
+		name    string
+		rc      *replicationpb.NamespaceReplicationConfig
+		version int64
 	}{
-		{"target active and owns", "cloud", both, 12, ""},
-		{"source active, target reads unknown", "self-hosted", both, 29, ""},
-		{"source active, target reads as its own", "self-hosted", both, 22, "collides"},
-		{"target active without owning", "cloud", both, 9, "not owned"},
-		{"namespace not replicated to target", "self-hosted", []string{"self-hosted"}, 22, ""},
+		{"not replicated to target", replicationConfig("self-hosted", "self-hosted"), 9},
+		{"not replicated to source", replicationConfig("cloud", "cloud"), 9},
+		{"third cluster", replicationConfig("cloud", "self-hosted", "cloud", "other"), 9},
+		{"third cluster active", replicationConfig("other", "self-hosted", "cloud"), 22},
+		{"zero version", replicationConfig("cloud", "self-hosted", "cloud"), 0},
+		{"negative version", replicationConfig("cloud", "self-hosted", "cloud"), -9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := c.checkOwnership("migration", tc.active, tc.clusters, tc.version)
-			if tc.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tc.wantErr)
+			h := failoverHistory(8, tc.version)
+			p, err := c.plan("migration", tc.rc, tc.version, h)
+			require.NoError(t, err)
+			require.NotEmpty(t, p.outOfScope)
+			version := tc.version
+			p.apply(&version, h)
+			require.Equal(t, tc.version, version)
+			require.Equal(t, []int64{8, tc.version}, historyVersions(h))
 		})
 	}
+	// Duplicate cluster names count once.
+	p, err := c.plan("migration", replicationConfig("cloud", "self-hosted", "cloud", "cloud"), 9, nil)
+	require.NoError(t, err)
+	require.Empty(t, p.outOfScope)
+	require.EqualValues(t, 12, p.to)
+}
+
+// Only the last history entry, when it records the rewritten version, changes.
+func TestFailoverVersionPlanHistory(t *testing.T) {
+	c := testClusterPair()
+	rc := replicationConfig("cloud", "self-hosted", "cloud")
+	for _, tc := range []struct {
+		name      string
+		version   int64
+		in, want  []int64
+		rewritten int64
+	}{
+		{"last entry records cutover", 9, []int64{1, 2, 8, 9}, []int64{1, 2, 8, 12}, 12},
+		{"earlier entries are never mapped", 30, []int64{1, 2, 8, 9, 15, 16, 22, 23, 29, 30}, []int64{1, 2, 8, 9, 15, 16, 22, 23, 29, 32}, 32},
+		{"last entry does not record cutover", 9, []int64{1, 2, 8}, []int64{1, 2, 8}, 12},
+		{"empty history", 9, nil, []int64{}, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := failoverHistory(tc.in...)
+			p, err := c.plan("migration", rc, tc.version, h)
+			require.NoError(t, err)
+			version := tc.version
+			p.apply(&version, h)
+			require.Equal(t, tc.rewritten, version)
+			require.Equal(t, tc.want, historyVersions(h))
+		})
+	}
+}
+
+func TestFailoverVersionPlanCollision(t *testing.T) {
+	c := testClusterPair()
+	// 22 is owned by the source (22 % 7 == 1) and also by the target (22 % 10 == 2).
+	_, err := c.plan("migration", replicationConfig("self-hosted", "self-hosted", "cloud"), 22, nil)
+	require.ErrorContains(t, err, "collides")
+	_, err = c.plan("migration", replicationConfig("self-hosted", "self-hosted", "cloud"), 29, nil)
+	require.NoError(t, err)
 }
 
 func TestFailoverVersionCollisionPossible(t *testing.T) {
@@ -151,10 +230,7 @@ func TestNewClusterPair(t *testing.T) {
 }
 
 func namespaceReplicationConfig(active string) *replicationpb.NamespaceReplicationConfig {
-	return &replicationpb.NamespaceReplicationConfig{
-		ActiveClusterName: active,
-		Clusters:          []*replicationpb.ClusterReplicationConfig{{ClusterName: "self-hosted"}, {ClusterName: "cloud"}},
-	}
+	return replicationConfig(active, "self-hosted", "cloud")
 }
 
 // expectDescribeClusters returns S for the source client and C for the reverse
@@ -166,47 +242,52 @@ func (s *adminserviceSuite) expectDescribeClusters() {
 	)
 }
 
+func namespaceTask(name string, rc *replicationpb.NamespaceReplicationConfig, version int64, h []*replicationpb.FailoverStatus) *replicationspb.NamespaceTaskAttributes {
+	return &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: name}, ReplicationConfig: rc, FailoverVersion: version, FailoverHistory: h}
+}
+
+func namespaceMessages(tasks ...*replicationspb.NamespaceTaskAttributes) *adminservice.GetNamespaceReplicationMessagesResponse {
+	resp := &adminservice.GetNamespaceReplicationMessagesResponse{Messages: &replicationspb.ReplicationMessages{}}
+	for _, task := range tasks {
+		resp.Messages.ReplicationTasks = append(resp.Messages.ReplicationTasks, &replicationspb.ReplicationTask{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: task}})
+	}
+	return resp
+}
+
 func (s *adminserviceSuite) TestNamespaceFailoverRewriteBothRetrievalPaths() {
 	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{RewriteNamespaceFailoverVersion: true}}, &ReplicationStreamObserver{})
 	s.expectDescribeClusters() // fetched once and cached for both calls
-	makeHistory := func() []*replicationpb.FailoverStatus {
-		return []*replicationpb.FailoverStatus{{FailoverVersion: 8}, {FailoverVersion: 9}}
-	}
-	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: namespaceReplicationConfig("cloud"), FailoverVersion: 9, FailoverHistory: makeHistory()}
+	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: namespaceReplicationConfig("cloud"), FailoverVersion: 9, FailoverHistory: failoverHistory(8, 9)}
 	s.adminClientMock.EXPECT().GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{}).Return(getResp, nil)
 	got, err := server.GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{})
 	s.NoError(err)
 	s.EqualValues(12, got.FailoverVersion)
-	s.EqualValues(8, got.FailoverHistory[0].FailoverVersion)
-	s.EqualValues(12, got.FailoverHistory[1].FailoverVersion)
+	s.Equal([]int64{8, 12}, historyVersions(got.FailoverHistory))
 
-	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: namespaceReplicationConfig("cloud"), FailoverVersion: 9, FailoverHistory: makeHistory()}
-	// After a rollback the source is active again; history entries are still mapped.
-	rolledBack := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "other"}, ReplicationConfig: namespaceReplicationConfig("self-hosted"), FailoverVersion: 29, FailoverHistory: makeHistory()}
-	resp := &adminservice.GetNamespaceReplicationMessagesResponse{Messages: &replicationspb.ReplicationMessages{ReplicationTasks: []*replicationspb.ReplicationTask{
-		{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: attrs}},
-		{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: rolledBack}},
-	}}}
-	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(resp, nil)
+	cutover := namespaceTask("migration", namespaceReplicationConfig("cloud"), 9, failoverHistory(8, 9))
+	outOfScope := namespaceTask("other", replicationConfig("self-hosted", "self-hosted"), 9, failoverHistory(8, 9))
+	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(namespaceMessages(cutover, outOfScope), nil)
 	_, err = server.GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{})
 	s.NoError(err)
-	s.EqualValues(12, attrs.FailoverVersion)
-	s.EqualValues(12, attrs.FailoverHistory[1].FailoverVersion)
-	s.EqualValues(29, rolledBack.FailoverVersion)
-	s.EqualValues(12, rolledBack.FailoverHistory[1].FailoverVersion)
+	s.EqualValues(12, cutover.FailoverVersion)
+	s.Equal([]int64{8, 12}, historyVersions(cutover.FailoverHistory))
+	s.EqualValues(9, outOfScope.FailoverVersion)
+	s.Equal([]int64{8, 9}, historyVersions(outOfScope.FailoverHistory))
 }
 
-func (s *adminserviceSuite) TestNamespaceFailoverVersionCollisionRejected() {
+// A rejected batch is returned as an error with no task modified.
+func (s *adminserviceSuite) TestNamespaceFailoverVersionCollisionRejectsBatchUnchanged() {
 	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{RewriteNamespaceFailoverVersion: true}}, &ReplicationStreamObserver{})
 	s.expectDescribeClusters()
-	// 22 is owned by the source (22 % 7 == 1) and also by the target (22 % 10 == 2).
-	attrs := &replicationspb.NamespaceTaskAttributes{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: namespaceReplicationConfig("self-hosted"), FailoverVersion: 22}
-	resp := &adminservice.GetNamespaceReplicationMessagesResponse{Messages: &replicationspb.ReplicationMessages{ReplicationTasks: []*replicationspb.ReplicationTask{{Attributes: &replicationspb.ReplicationTask_NamespaceTaskAttributes{NamespaceTaskAttributes: attrs}}}}}
-	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(resp, nil)
+	valid := namespaceTask("migration", namespaceReplicationConfig("cloud"), 9, failoverHistory(8, 9))
+	colliding := namespaceTask("colliding", namespaceReplicationConfig("self-hosted"), 22, failoverHistory(15, 22))
+	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{}).Return(namespaceMessages(valid, colliding), nil)
 	_, err := server.GetNamespaceReplicationMessages(context.Background(), &adminservice.GetNamespaceReplicationMessagesRequest{})
 	s.ErrorContains(err, "collides")
+	s.EqualValues(9, valid.FailoverVersion)
+	s.Equal([]int64{8, 9}, historyVersions(valid.FailoverHistory))
 
-	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "migration"}, ReplicationConfig: namespaceReplicationConfig("self-hosted"), FailoverVersion: 22}
+	getResp := &adminservice.GetNamespaceResponse{Info: &namespacepb.NamespaceInfo{Name: "colliding"}, ReplicationConfig: namespaceReplicationConfig("self-hosted"), FailoverVersion: 22}
 	s.adminClientMock.EXPECT().GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{}).Return(getResp, nil)
 	_, err = server.GetNamespace(context.Background(), &adminservice.GetNamespaceRequest{})
 	s.ErrorContains(err, "collides")

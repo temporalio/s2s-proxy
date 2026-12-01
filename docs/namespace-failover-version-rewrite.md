@@ -26,14 +26,22 @@ clusterConnections:
 
 ## How the rewrite works
 
-In each direction, the source is the cluster answering the request and the target is the cluster receiving the namespace metadata. A version is rewritten only when the source computed it for the target (`v % sourceIncrement == targetInitialFailoverVersion`) and the target does not already own it. It becomes the smallest version above `v` that the target owns. Candidates the source would read as its own are skipped.
+In each direction, the source is the cluster answering the request and the target is the cluster receiving the namespace metadata. For each namespace response the proxy first decides scope, then plans the change, and only then modifies the response.
+
+**Scope.** A namespace is in scope only when it is replicated to exactly the source and target, one of them is active, and its failover version is positive. Everything else is returned unchanged and unchecked. That includes namespaces on one side only, namespaces with a third cluster, and version 0, which local namespaces use. The proxy logs a warning for a namespace left unchanged because of a third cluster or an unexpected active cluster.
+
+**Rewrite.** When the target is active but does not own the version, the version becomes the smallest version above it that the target owns. Candidates the source would read as its own are skipped.
 
 | Handover | Source computes | Target receives |
 | --- | --- | --- |
 | S → C | 9 (`9 % 10 = 9`, unknown on C) | 12 (`12 % 10 = 2`, C) |
 | C → S | 21 (`21 % 7 = 0`, unknown on S) | 29; 22 is skipped because `22 % 10 = 2` would read as C's own |
 
-All other versions are returned unchanged, so namespaces that don't need the rewrite are unaffected, and retries and repeated reads are idempotent. Failover history entries are mapped the same way, including after the source becomes active again. When both clusters use the same increment, nothing is ever rewritten.
+Versions the target already owns are returned unchanged, so retries and repeated reads are idempotent, and nothing is rewritten when both clusters use the same increment. The rewrite does not depend on how the source computed the version, so it works for any initial versions.
+
+**Failover history.** Only the last history entry is rewritten, and only when it records the version being rewritten. Earlier entries are left as they are, so the history keeps its order and stays one-to-one. Mapping each entry on its own could reorder or merge entries.
+
+**Batches.** Every task in a namespace replication batch is planned before any task is changed. If one task is rejected, the whole response fails unmodified.
 
 ## Why it works
 
@@ -50,7 +58,7 @@ A collision is a version that both clusters read as their own: `v % FVI_S == IFV
 Rewritten versions never collide. Versions a cluster computes itself can: forced failovers, failovers between target cells, and history from before the migration.
 
 - **Warning.** When the proxy first loads the clusters' settings, it logs a warning if the two clusters admit collisions.
-- **Ownership check.** For every namespace replicated to the receiving cluster, that cluster must own the forwarded namespace version exactly when it is the active cluster. Otherwise the proxy returns an error instead of forwarding the version. This catches colliding versions and versions the active cluster cannot own. Namespaces not replicated to the receiving cluster are ignored by it, so they are not checked. Namespace replication is fetched in batches, so the error stalls replication for every namespace on the connection until it is fixed. No task is dropped.
+- **Ownership check.** For an in-scope namespace with the source active, the target must not own the version. Otherwise the proxy returns an error instead of forwarding a version the target would read as its own. Namespace replication is fetched in batches, so the error stalls replication for every namespace on the connection until it is fixed. No task is dropped.
 
 ## Operating constraints
 
@@ -58,5 +66,6 @@ Rewritten versions never collide. Versions a cluster computes itself can: forced
 - Enable the feature before the first handover, and keep it on until the clusters disconnect.
 - Before the migration, check that the namespace's failover version is below the target cluster's increment, so that history from before the migration cannot collide.
 - If the collision warning appears, do not run forced failovers, or failovers and cell moves within the target, while the clusters are connected.
-- The namespace must be hosted on exactly two clusters.
+- The namespace must be hosted on exactly two clusters. Other namespaces are left unchanged, so a handover involving a third cluster is not translated.
+- Temporal 1.32.0 and later refuse to register a remote cluster whose initial failover version is not below the local increment. A self-hosted cluster on 1.32+ therefore needs the Cloud cell's initial failover version to be below the self-hosted increment. The proxy itself has no such requirement.
 - Disabling the feature while a namespace is mid-migration makes the next handover produce a version the target cannot own.

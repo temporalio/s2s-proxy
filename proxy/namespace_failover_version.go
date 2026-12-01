@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 
 	replicationpb "go.temporal.io/api/replication/v1"
 	"go.temporal.io/server/api/adminservice/v1"
@@ -65,22 +64,18 @@ func (c clusterPair) collisionPossible() bool {
 	return c.source.initialFailoverVersion%a == c.target.initialFailoverVersion%a
 }
 
-// rewrite maps a version the source computed for the target to the next
-// version the target owns, skipping versions the source would read as its own.
-// Other versions are returned unchanged, so the mapping is idempotent.
-func (c clusterPair) rewrite(v int64) (int64, error) {
-	s, t := c.source, c.target
-	if t.owns(v) || v%s.failoverVersionIncrement != t.initialFailoverVersion {
-		return v, nil
-	}
-	// Smallest target-owned version above v. Non-zero because v is not target-owned.
+// nextTargetVersion returns the smallest version above v that the target owns
+// and the source does not.
+func (c clusterPair) nextTargetVersion(v int64) (int64, error) {
+	t := c.target
+	// Non-zero because v is not target-owned.
 	delta := (t.initialFailoverVersion - v%t.failoverVersionIncrement + t.failoverVersionIncrement) % t.failoverVersionIncrement
 	if v > math.MaxInt64-delta {
 		return 0, fmt.Errorf("failover version overflow: %d", v)
 	}
 	next := v + delta
 	for range maxFailoverVersionRewriteAttempts {
-		if !s.owns(next) {
+		if !c.source.owns(next) {
 			return next, nil
 		}
 		if next > math.MaxInt64-t.failoverVersionIncrement {
@@ -88,25 +83,81 @@ func (c clusterPair) rewrite(v int64) (int64, error) {
 		}
 		next += t.failoverVersionIncrement
 	}
-	return 0, fmt.Errorf("no failover version above %d is owned by %s without colliding with %s", v, t.name, s.name)
+	return 0, fmt.Errorf("no failover version above %d is owned by %s without colliding with %s", v, t.name, c.source.name)
 }
 
-// checkOwnership requires that the target owns the namespace version exactly
-// when it is the active cluster. Namespaces not replicated to the target are
-// ignored by it, so they are skipped.
-func (c clusterPair) checkOwnership(ns, active string, clusters []string, v int64) error {
-	if !slices.Contains(clusters, c.target.name) {
-		return nil
+// scopeNotReplicated is the common out-of-scope reason; it is not logged.
+const scopeNotReplicated = "namespace is not replicated between the source and target"
+
+// failoverVersionPlan is the decision for one namespace response. The zero
+// value leaves the response unchanged.
+type failoverVersionPlan struct {
+	// outOfScope explains why the namespace is left unchanged and unchecked.
+	outOfScope string
+	from, to   int64
+	// rewriteLastHistory is set when the last failover history entry records
+	// the version being rewritten.
+	rewriteLastHistory bool
+}
+
+func (p failoverVersionPlan) apply(version *int64, history []*replicationpb.FailoverStatus) {
+	if p.from == p.to {
+		return
 	}
-	owns := c.target.owns(v)
-	isActive := active == c.target.name
+	*version = p.to
+	if p.rewriteLastHistory {
+		history[len(history)-1].FailoverVersion = p.to
+	}
+}
+
+// plan decides how to rewrite a namespace failover version without mutating
+// anything. Only namespaces replicated to exactly the source and target, with
+// one of them active and a positive version, are in scope. When the target is
+// active but does not own the version, the version becomes the next one the
+// target owns; only the last failover history entry is rewritten with it. An
+// error means the target would misread ownership of the version.
+func (c clusterPair) plan(ns string, replicationConfig *replicationpb.NamespaceReplicationConfig, version int64, history []*replicationpb.FailoverStatus) (failoverVersionPlan, error) {
+	unchanged := failoverVersionPlan{from: version, to: version}
+	clusters := make(map[string]struct{}, len(replicationConfig.GetClusters()))
+	for _, cluster := range replicationConfig.GetClusters() {
+		clusters[cluster.GetClusterName()] = struct{}{}
+	}
+	_, hasSource := clusters[c.source.name]
+	_, hasTarget := clusters[c.target.name]
+	active := replicationConfig.GetActiveClusterName()
 	switch {
-	case owns && !isActive:
-		return fmt.Errorf("namespace %q failover version %d collides: %s would read it as its own while %s is active", ns, v, c.target.name, active)
-	case !owns && isActive:
-		return fmt.Errorf("namespace %q failover version %d is not owned by active cluster %s", ns, v, c.target.name)
+	case !hasSource || !hasTarget:
+		unchanged.outOfScope = scopeNotReplicated
+		return unchanged, nil
+	case len(clusters) != 2:
+		unchanged.outOfScope = "namespace is replicated to clusters other than the source and target"
+		return unchanged, nil
+	case active != c.source.name && active != c.target.name:
+		unchanged.outOfScope = "active cluster is neither the source nor the target"
+		return unchanged, nil
+	case version <= 0:
+		unchanged.outOfScope = "namespace failover version is not positive"
+		return unchanged, nil
 	}
-	return nil
+
+	if active == c.source.name {
+		if c.target.owns(version) {
+			return failoverVersionPlan{}, fmt.Errorf("namespace %q failover version %d collides: %s would read it as its own while %s is active", ns, version, c.target.name, active)
+		}
+		return unchanged, nil
+	}
+	if c.target.owns(version) {
+		return unchanged, nil
+	}
+	to, err := c.nextTargetVersion(version)
+	if err != nil {
+		return failoverVersionPlan{}, fmt.Errorf("namespace %q: %w", ns, err)
+	}
+	return failoverVersionPlan{
+		from:               version,
+		to:                 to,
+		rewriteLastHistory: len(history) > 0 && history[len(history)-1] != nil && history[len(history)-1].GetFailoverVersion() == version,
+	}, nil
 }
 
 // clusterPair fetches both clusters' failover version settings once
@@ -144,45 +195,26 @@ func (s *adminServiceProxyServer) clusterPair(ctx context.Context) (clusterPair,
 	return c, nil
 }
 
-// rewriteNamespaceFailoverVersion rewrites the namespace failover version and
-// failover history in place, then rejects the response if the receiving cluster
-// would misread ownership of the version.
-func (s *adminServiceProxyServer) rewriteNamespaceFailoverVersion(ctx context.Context, ns string, replicationConfig *replicationpb.NamespaceReplicationConfig, version *int64, history []*replicationpb.FailoverStatus) error {
+// planNamespaceFailoverVersion returns the unchanged plan when the rewrite is
+// disabled. It logs namespaces left out of scope for an unsupported topology
+// and rejected versions.
+func (s *adminServiceProxyServer) planNamespaceFailoverVersion(ctx context.Context, ns string, replicationConfig *replicationpb.NamespaceReplicationConfig, version int64, history []*replicationpb.FailoverStatus) (failoverVersionPlan, error) {
 	if !s.overrides.RewriteNamespaceFailoverVersion {
-		return nil
+		return failoverVersionPlan{from: version, to: version}, nil
 	}
 	c, err := s.clusterPair(ctx)
 	if err != nil {
-		return err
+		return failoverVersionPlan{}, err
 	}
-	before := *version
-	after, err := c.rewrite(before)
-	if err != nil {
-		return err
+	p, err := c.plan(ns, replicationConfig, version, history)
+	logger := s.loggers.Get(logging.AdminService)
+	switch {
+	case err != nil:
+		logger.Error("Rejected namespace failover version", tag.WorkflowNamespace(ns), tag.NewInt64("failover-version", version), tag.Error(err))
+	case p.outOfScope != "" && p.outOfScope != scopeNotReplicated:
+		logger.Warn("Namespace failover version left unchanged", tag.WorkflowNamespace(ns), tag.NewInt64("failover-version", version), tag.NewStringTag("reason", p.outOfScope))
+	case p.from != p.to:
+		logger.Info("Rewrote namespace failover version", tag.WorkflowNamespace(ns), tag.NewInt64("source-version", p.from), tag.NewInt64("target-version", p.to))
 	}
-	// Prepare all changes before mutating the response.
-	mapped := make([]int64, len(history))
-	for i, item := range history {
-		if mapped[i], err = c.rewrite(item.GetFailoverVersion()); err != nil {
-			return err
-		}
-	}
-	clusters := make([]string, 0, len(replicationConfig.GetClusters()))
-	for _, cluster := range replicationConfig.GetClusters() {
-		clusters = append(clusters, cluster.GetClusterName())
-	}
-	if err := c.checkOwnership(ns, replicationConfig.GetActiveClusterName(), clusters, after); err != nil {
-		s.loggers.Get(logging.AdminService).Error("Rejected namespace failover version", tag.WorkflowNamespace(ns), tag.NewInt64("failover-version", after), tag.Error(err))
-		return err
-	}
-	*version = after
-	for i, item := range history {
-		if item != nil {
-			item.FailoverVersion = mapped[i]
-		}
-	}
-	if before != after {
-		s.loggers.Get(logging.AdminService).Info("Rewrote namespace failover version", tag.WorkflowNamespace(ns), tag.NewInt64("source-version", before), tag.NewInt64("target-version", after))
-	}
-	return nil
+	return p, err
 }
