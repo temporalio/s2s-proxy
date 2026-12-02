@@ -21,19 +21,10 @@ import (
 )
 
 // mark is a Visit that stamps every payload it reaches, standing in for sealing.
-func mark(m proto.Message) error {
-	var walk func(proto.Message)
-	walk = func(m proto.Message) {
-		switch v := m.(type) {
-		case *common.Payloads:
-			for _, p := range v.GetPayloads() {
-				p.Data = append([]byte("S:"), p.GetData()...)
-			}
-		case *schedulepb.Schedule:
-			walk(v.GetAction().GetStartWorkflow().GetInput())
-		}
+func mark(ps *common.Payloads) error {
+	for _, p := range ps.GetPayloads() {
+		p.Data = append([]byte("S:"), p.GetData()...)
 	}
-	walk(m)
 
 	return nil
 }
@@ -48,7 +39,7 @@ func schedulerPayload(t *testing.T, encoding, name string, m proto.Message) *com
 	}
 	require.NoError(t, err)
 
-	return &common.Payload{Metadata: map[string][]byte{encodingKey: []byte(encoding), messageTypeKey: []byte(name)}, Data: data}
+	return &common.Payload{Metadata: map[string][]byte{metadataEncoding: []byte(encoding), metadataMessageType: []byte(name)}, Data: data}
 }
 
 func TestSchedulerSealsOnlyUserData(t *testing.T) {
@@ -90,14 +81,16 @@ func TestSchedulerFailsClosed(t *testing.T) {
 	})
 	t.Run("undecodable message", func(t *testing.T) {
 		p := &common.Payload{
-			Metadata: map[string][]byte{encodingKey: []byte(encodingJSON), messageTypeKey: []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
+			Metadata: map[string][]byte{metadataEncoding: []byte(encodingJSON), metadataMessageType: []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
 			Data:     []byte("{not json"),
 		}
 		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 	})
 	t.Run("visit error", func(t *testing.T) {
-		p := schedulerPayload(t, encodingJSON, "temporal.server.api.schedule.v1.FullUpdateRequest", &schedspb.FullUpdateRequest{Schedule: &schedulepb.Schedule{}})
-		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: func(proto.Message) error { return errors.New("boom") }}))
+		p := schedulerPayload(t, encodingJSON, "temporal.server.api.schedule.v1.FullUpdateRequest", &schedspb.FullUpdateRequest{Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
+			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{Input: &common.Payloads{Payloads: []*common.Payload{payload.EncodeString("x")}}},
+		}}}})
+		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: func(*common.Payloads) error { return errors.New("boom") }}))
 	})
 }
 

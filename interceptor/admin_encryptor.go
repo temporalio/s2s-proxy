@@ -492,9 +492,8 @@ func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, runs *syswf.Run
 			out[i] = proto.Clone(p).(*common.Payload)
 			err := policy.Payload(syswf.Payload{
 				Open:    open,
-				Parent:  ctx.Parent,
 				Payload: out[i],
-				Visit:   func(m proto.Message) error { return markVisitError(proxy.VisitPayloads(ctx, m, *opts)) },
+				Visit:   func(m *common.Payloads) error { return markVisitError(proxy.VisitPayloads(ctx, m, *opts)) },
 			})
 			if err != nil {
 				return nil, markVisitError(err)
