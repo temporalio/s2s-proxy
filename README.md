@@ -87,6 +87,33 @@ Local and remote namespace names and search attributes can be renamed through th
 namespace confirm to what it should be on the remote. This skips the step of renaming the namespace by doing it
 in-flight as it migrates.
 
+### Payload encryption during migration
+
+With sealing enabled, the proxy uses each run's stored start event to identify schedulers,
+schedule reservations, batch jobs, and worker deployments and versions whose payload and
+failure encodings it preserves in replication replies. This includes embedded customer data
+that was readable at the source. The existing sealing policy covers other runs, opaque
+state, and public Workflow and Operator API traffic.
+
+Before enabling this image on a sealing proxy, confirm that each possible source reserved
+its internal worker task queue when the histories being migrated were created. Older servers
+did not enforce that reservation, and an upgrade cannot establish the origin of existing
+or imported histories. Hold rollout for sources whose history provenance cannot be confirmed.
+
+Before handing over a namespace, use a fresh destination and compare its local view against
+the source at a known replication cutoff. Verify that the expected system runs are present,
+their replay inputs and markers are readable, and the relevant Schedule, Batch, and Worker
+Deployment APIs can read their summaries. Apply the same checks to any cluster that can
+become the source on failback. Hold handover if the destination is missing expected runs or
+has sealed control state or unsupported system state, including CHASM state that the proxy
+cannot visit. Existing ciphertext requires a fresh replica or a separate recovery procedure.
+
+Monitor `temporal_s2s_proxy_enc_system_execution_exemptions_total`,
+`temporal_s2s_proxy_enc_execution_start_lookups_total`, and replication lag during rollout.
+The proxy needs local admin access to read the first history batch of a run when
+replication does not already include it. Roll out the new image on each sealing proxy
+before it starts sending migration data.
+
 ### Adapt between different versions of Temporal
 We will be keeping the Proxy updated with translations between modern versions of Temporal. The most notable 
 recent incompatibility between servers is the switch from GoGo protobufs to Go-GRPC's reference protobufs.
