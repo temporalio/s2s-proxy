@@ -196,11 +196,11 @@ profiling:
 #       # GetWorkflowExecutionRawHistoryV2 (which still answers during a
 #       # handover) and DescribeNamespace on the local cluster, sent with the
 #       # credentials the proxy uses there, so those must allow both. When
-#       # opening a run missing locally, the proxy fetches its first history
-#       # batch from the sender, whose connection must also allow
-#       # GetWorkflowExecutionRawHistoryV2. If neither cluster finds the run,
-#       # the proxy uses ordinary decryption. Other sender lookup errors fail
-#       # the replication message. With
+#       # opening and the local raw history lookup fails, the proxy fetches
+#       # the first history batch from the sender. The peer connection must
+#       # allow GetWorkflowExecutionRawHistoryV2. If both clusters report
+#       # that the run is missing, the proxy uses ordinary decryption. Other
+#       # failures on both lookups fail the replication message. With
 #       # local.credentials.identity "proxy" or "strip", the proxy checks this
 #       # at startup and refuses to start if either call is denied. CHASM (V2)
 #       # schedules are not supported yet. A proxy that is older, or has this

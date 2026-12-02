@@ -1221,9 +1221,12 @@ func testOpensScheduleBatchUsingSenderHistory(t *testing.T, resend bool) {
 	customerInput := c.sealedPayload(t, `"schedule input"`)
 	require.Equal(t, codec.EncryptionEncoding, encodingOf(customerInput))
 
-	// The new scheduler run has started on the sender, but the receiver
-	// has not applied its started event. Send a later batch with no queue.
+	// The later batch carries no queue. The local lookup misses on the
+	// stream and hits a lock-related deadline during a resend.
 	c.localAdmin.setHistory(func(*adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+		if resend {
+			return nil, status.Error(codes.DeadlineExceeded, "waiting for workflow lock")
+		}
 		return nil, status.Error(codes.NotFound, "run not applied locally")
 	})
 	dc := converter.GetDefaultDataConverter()

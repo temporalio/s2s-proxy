@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -43,19 +44,26 @@ type fakeRunDescriber struct {
 	// gate, when set, holds every call until it is closed.
 	gate chan struct{}
 	// entered, when set, gets a value as each call arrives.
-	entered chan struct{}
+	entered         chan struct{}
+	waitForDeadline bool
 }
 
-func (f *fakeRunDescriber) GetWorkflowExecutionRawHistoryV2(_ context.Context, req *adminservice.GetWorkflowExecutionRawHistoryV2Request, _ ...grpc.CallOption) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+func (f *fakeRunDescriber) GetWorkflowExecutionRawHistoryV2(ctx context.Context, req *adminservice.GetWorkflowExecutionRawHistoryV2Request, _ ...grpc.CallOption) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
 	if f.entered != nil {
 		f.entered <- struct{}{}
 	}
 	if f.gate != nil {
 		<-f.gate
 	}
+	if f.waitForDeadline {
+		<-ctx.Done()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, req)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	return f.resp, f.err
 }
@@ -236,6 +244,39 @@ func TestSystemRunSenderLookupOnlyClassifiesOpening(t *testing.T) {
 	require.False(t, system, "the sender cannot influence sealing")
 	require.Equal(t, 2, local.calls())
 	require.Equal(t, 1, sender.calls(), "sealing only consulted local history")
+}
+
+func TestSystemRunSenderLookupHasItsOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local := &fakeRunDescriber{waitForDeadline: true}
+		sender := &fakeRunDescriber{resp: describeResp(t, "temporal-sys-per-ns-tq")}
+		names := newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}})
+		k := newRunKinds(names, local, sender, 100, &fakeRunObserver{})
+		ref := interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}
+
+		start := time.Now()
+		system, err := k.SystemRun(t.Context(), ref, false)
+		require.NoError(t, err)
+		require.True(t, system)
+		require.Equal(t, localOpenLookupTimeout, time.Since(start))
+		require.Equal(t, 1, local.calls())
+		require.Equal(t, 1, sender.calls())
+	})
+}
+
+func TestSystemRunSenderNotFoundAfterLocalFailureReturnsError(t *testing.T) {
+	localErr := status.Error(codes.DeadlineExceeded, "waiting for workflow lock")
+	senderErr := wireErr(serviceerror.NewNotFound("not on the sender"))
+	local := &fakeRunDescriber{err: localErr}
+	sender := &fakeRunDescriber{err: senderErr}
+	names := newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}})
+	k := newRunKinds(names, local, sender, 100, &fakeRunObserver{})
+	ref := interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}
+
+	_, err := k.SystemRun(t.Context(), ref, false)
+	require.ErrorIs(t, err, localErr)
+	require.ErrorIs(t, err, senderErr)
+	require.Equal(t, 1, sender.calls())
 }
 
 func TestSystemRunMissingOnBothClustersIsNotCached(t *testing.T) {

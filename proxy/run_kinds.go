@@ -25,9 +25,11 @@ import (
 
 const (
 	systemNamespaceName = "temporal-system"
-	// runLookupTimeout bounds one run lookup, which every caller waiting on the
-	// same run shares.
-	runLookupTimeout = 10 * time.Second
+	runLookupTimeout    = 10 * time.Second
+	// A resend can be waiting on the proxy while the receiver holds the run's
+	// lock. Give local opening lookups a short deadline so the sender still
+	// has time to answer before the resend expires.
+	localOpenLookupTimeout = 2 * time.Second
 )
 
 type (
@@ -44,8 +46,8 @@ type (
 	// decision uses the run's task queue (or its namespace being
 	// temporal-system), never its workflow type or ID, which a user can choose.
 	// The task queue comes from the visited message when it carried one, and
-	// otherwise from local history. On the opening side, a missing local run
-	// falls back to the sending cluster's history.
+	// otherwise from local history. On the opening side, a failed local
+	// history lookup falls back to the sending cluster's history.
 	//
 	// Answers are cached by direction. A local lookup is trusted both ways, so
 	// it is cached for both. An answer decided from a carried queue is cached
@@ -156,9 +158,7 @@ func (k *runKinds) addLocal(key runCacheKey, system bool) {
 // answer. A run arriving from the peer may not have been applied locally yet.
 // It keeps ctx's values but not its cancellation.
 func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.RunRef) (any, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runLookupTimeout)
-	defer cancel()
-
+	ctx = context.WithoutCancel(ctx)
 	req := &adminservice.GetWorkflowExecutionRawHistoryV2Request{
 		NamespaceId: r.NamespaceID,
 		Execution:   &common.WorkflowExecution{WorkflowId: r.WorkflowID, RunId: r.RunID},
@@ -169,35 +169,50 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 		// The started event is in the first batch.
 		MaximumPageSize: 1,
 	}
-	system, err := readRunKind(ctx, k.local, req)
-	if err == nil {
+	localTimeout := runLookupTimeout
+	if !key.sealing {
+		localTimeout = localOpenLookupTimeout
+	}
+	system, localErr := readRunKind(ctx, k.local, req, localTimeout)
+	if localErr == nil {
 		k.addLocal(key, system)
 		return system, nil
 	}
-	if !isNotFound(err) {
-		return false, fmt.Errorf("failed to read local history of run %q: %w", r.RunID, err)
-	}
 
-	k.obs.RunNotFound(r.NamespaceID)
+	localMissing := isNotFound(localErr)
+	if localMissing {
+		k.obs.RunNotFound(r.NamespaceID)
+	}
+	localErr = fmt.Errorf("failed to read local history of run %q: %w", r.RunID, localErr)
 	if key.sealing {
-		return false, nil
+		if localMissing {
+			return false, nil
+		}
+		return false, localErr
 	}
 
-	system, err = readRunKind(ctx, k.sender, req)
-	if isNotFound(err) {
+	system, senderErr := readRunKind(ctx, k.sender, req, runLookupTimeout)
+	if localMissing && isNotFound(senderErr) {
 		// A stale task can outlive its history on both clusters. Let the
-		// target handle it and leave the run unclassified in the cache.
+		// target handle it without caching a classification.
 		return false, nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("failed to read sender history of run %q: %w", r.RunID, err)
+	if senderErr != nil {
+		senderErr = fmt.Errorf("failed to read sender history of run %q: %w", r.RunID, senderErr)
+		if localMissing {
+			return false, senderErr
+		}
+		return false, errors.Join(localErr, senderErr)
 	}
 	k.cache.Add(key, system)
 
 	return system, nil
 }
 
-func readRunKind(ctx context.Context, client runDescriber, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (bool, error) {
+func readRunKind(ctx context.Context, client runDescriber, req *adminservice.GetWorkflowExecutionRawHistoryV2Request, timeout time.Duration) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	resp, err := client.GetWorkflowExecutionRawHistoryV2(ctx, req)
 	if err != nil {
 		return false, err
