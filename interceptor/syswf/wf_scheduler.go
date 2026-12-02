@@ -15,7 +15,7 @@ import (
 // user data inside it is sealed. The rest stays readable.
 //
 // A payload that holds a message this file does not list is an error. See
-// [messages.payload].
+// [messages.payload]. Each message is linked to its definition in README.md.
 type scheduler struct{}
 
 func (scheduler) Name() string { return "scheduler" }

@@ -58,8 +58,11 @@ limits.
    - Whole payloads sealed or left alone with no message table: `sealWhole` or `leaveAsIs`. Use these
      only when the type has no proto messages, and say why in the comment.
 4. **Register it** in the `policies` slice in `syswf.go`. Put narrower policies before broader ones.
-5. **Write the tests** (see Testing). A policy without them is not done.
-6. **Run it for real** (see Verifying).
+5. **Write the tests** in a paired `wf_<name>_test.go` (see Testing). `TestEveryPolicyHasATestFile`
+   fails for a `wf_*.go` without one.
+6. **List its messages** in Message types below, each linked to its proto definition.
+   `TestReadmeLinksEveryMessage` fails for a message a policy accepts that is not linked.
+7. **Run it for real** (see Verifying).
 
 ## Rules for policies
 
@@ -93,6 +96,7 @@ make the error go away by skipping the check or sealing nothing.
 
 For every new policy:
 
+- A paired `wf_<name>_test.go`. The name is checked.
 - A row in `TestFor` for its ID, and one for a near-miss that must not match.
 - A policy test with a known message, an unknown message name (error), an undecodable payload (error),
   a plain non-proto payload (passes), and, where there is no user data, proof the bytes are unchanged.
@@ -110,6 +114,104 @@ type through two proxied clusters and confirm the peer replays it. Check the
 `enc_admin_visit_failures_total` was recorded. An error here is the table missing a message the
 server really sends.
 
+## Message types
+
+Every message type a policy accepts is listed here with a link to its definition, pinned to the
+versions in `go.mod` (server `v1.32.0`, API `v1.63.5`). `TestReadmeLinksEveryMessage` fails when a
+type a policy accepts is missing here, or its link is not for the pinned version, so a version bump
+or a new message has to update this section. Find a definition line with
+`grep -n "^message <Name> {" <file>` in the module cache.
+
+### Scheduler
+
+Table `schedulerMessages` in `wf_scheduler.go`. A payload that holds any other type is an error.
+
+| Message | What is sealed |
+|---|---|
+| [`temporal.server.api.schedule.v1.StartScheduleArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L88) | the schedule action input, and the last completion result |
+| [`temporal.server.api.schedule.v1.FullUpdateRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L95) | the schedule action input |
+| [`temporal.server.api.schedule.v1.StartWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L125) | the started workflow input |
+| [`temporal.server.api.schedule.v1.WatchWorkflowResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L115) | the workflow result |
+| [`temporal.server.api.schedule.v1.StartWorkflowResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L131) | none |
+| [`temporal.server.api.schedule.v1.WatchWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L107) | none |
+| [`temporal.server.api.schedule.v1.CancelWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L136) | none |
+| [`temporal.server.api.schedule.v1.TerminateWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L144) | none |
+| [`temporal.api.schedule.v1.SchedulePatch`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/schedule/v1/message.proto#L300) | none |
+
+### Worker deployment
+
+List `deploymentMessageNames` in `wf_worker_deployment.go`, every top-level message of
+`temporal.server.api.deployment.v1`. None is sealed. A payload that holds any other type is an error.
+
+| Message |
+|---|
+| [`temporal.server.api.deployment.v1.AddVersionUpdateArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L303) |
+| [`temporal.server.api.deployment.v1.CheckTaskQueuesHavePollersActivityArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L479) |
+| [`temporal.server.api.deployment.v1.CheckWorkerDeploymentUserDataPropagationRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L381) |
+| [`temporal.server.api.deployment.v1.CreateRequestIDQueryResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L336) |
+| [`temporal.server.api.deployment.v1.CreateWorkerDeploymentArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L424) |
+| [`temporal.server.api.deployment.v1.CreateWorkerDeploymentResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L434) |
+| [`temporal.server.api.deployment.v1.CreateWorkerDeploymentVersionArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L439) |
+| [`temporal.server.api.deployment.v1.CreateWorkerDeploymentVersionResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L453) |
+| [`temporal.server.api.deployment.v1.DeleteDeploymentArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L491) |
+| [`temporal.server.api.deployment.v1.DeleteVersionActivityArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L469) |
+| [`temporal.server.api.deployment.v1.DeleteVersionArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L456) |
+| [`temporal.server.api.deployment.v1.DeleteWorkerControllerInstanceInput`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L590) |
+| [`temporal.server.api.deployment.v1.DemoteVersionSignalArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L625) |
+| [`temporal.server.api.deployment.v1.DeploymentVersionData`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L27) |
+| [`temporal.server.api.deployment.v1.DescribeVersionFromWorkerDeploymentActivityArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L262) |
+| [`temporal.server.api.deployment.v1.DescribeVersionFromWorkerDeploymentActivityResult`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L266) |
+| [`temporal.server.api.deployment.v1.ForceCANDeploymentSignalArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L609) |
+| [`temporal.server.api.deployment.v1.ForceCANVersionSignalArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L616) |
+| [`temporal.server.api.deployment.v1.IsVersionMissingTaskQueuesArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L543) |
+| [`temporal.server.api.deployment.v1.IsVersionMissingTaskQueuesResult`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L549) |
+| [`temporal.server.api.deployment.v1.PropagatingRevisions`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L195) |
+| [`temporal.server.api.deployment.v1.PropagationCompletionInfo`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L320) |
+| [`temporal.server.api.deployment.v1.QueryDescribeVersionResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L326) |
+| [`temporal.server.api.deployment.v1.QueryDescribeWorkerDeploymentResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L331) |
+| [`temporal.server.api.deployment.v1.RegisterWorkerInVersionArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L245) |
+| [`temporal.server.api.deployment.v1.RegisterWorkerInWorkerDeploymentArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L254) |
+| [`temporal.server.api.deployment.v1.SetCurrentVersionArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L409) |
+| [`temporal.server.api.deployment.v1.SetCurrentVersionResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L418) |
+| [`temporal.server.api.deployment.v1.SetManagerIdentityArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L513) |
+| [`temporal.server.api.deployment.v1.SetManagerIdentityResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L522) |
+| [`temporal.server.api.deployment.v1.SetRampingVersionArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L503) |
+| [`temporal.server.api.deployment.v1.SetRampingVersionResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L496) |
+| [`temporal.server.api.deployment.v1.StartWorkerDeploymentRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L342) |
+| [`temporal.server.api.deployment.v1.StartWorkerDeploymentVersionRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L348) |
+| [`temporal.server.api.deployment.v1.SyncDeploymentVersionUserDataRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L357) |
+| [`temporal.server.api.deployment.v1.SyncDeploymentVersionUserDataResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L376) |
+| [`temporal.server.api.deployment.v1.SyncDrainageInfoSignalArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L309) |
+| [`temporal.server.api.deployment.v1.SyncDrainageStatusSignalArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L314) |
+| [`temporal.server.api.deployment.v1.SyncUnversionedRampActivityArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L386) |
+| [`temporal.server.api.deployment.v1.SyncUnversionedRampActivityResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L392) |
+| [`temporal.server.api.deployment.v1.SyncVersionStateActivityArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L528) |
+| [`temporal.server.api.deployment.v1.SyncVersionStateActivityResult`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L537) |
+| [`temporal.server.api.deployment.v1.SyncVersionStateResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L296) |
+| [`temporal.server.api.deployment.v1.SyncVersionStateUpdateArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L272) |
+| [`temporal.server.api.deployment.v1.TaskQueueVersionData`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L159) |
+| [`temporal.server.api.deployment.v1.UpdateComputeConfigArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L596) |
+| [`temporal.server.api.deployment.v1.UpdateComputeConfigResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L606) |
+| [`temporal.server.api.deployment.v1.UpdateVersionMetadataArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L397) |
+| [`temporal.server.api.deployment.v1.UpdateVersionMetadataResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L404) |
+| [`temporal.server.api.deployment.v1.UpdateWorkerControllerInstanceInput`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L581) |
+| [`temporal.server.api.deployment.v1.ValidateWorkerControllerInstanceSpecInput`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L575) |
+| [`temporal.server.api.deployment.v1.VersionLocalState`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L74) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentLocalState`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L177) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentSummary`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L564) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentVersion`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L16) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentVersionData`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L56) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentVersionSummary`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L199) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentVersionWorkflowArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L162) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentWorkflowArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L169) |
+| [`temporal.server.api.deployment.v1.WorkerDeploymentWorkflowMemo`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/deployment/v1/message.proto#L554) |
+
+### System workflow namespace
+
+No message table. Payloads of `temporal-sys-` workflows in the system namespace are left as they
+are, and any other workflow there is an error.
+
+
 ## Observability
 
 - `enc_system_workflow_payloads_total{policy,direction,namespace_id}` counts payload groups a policy
@@ -125,6 +227,8 @@ server really sends.
   that message fail.
 - **Failures are skipped for every policy.** The failure visitor leaves any matched workflow's
   failures unsealed. It is not table driven.
+- **Scheduler seals the action input only.** The started workflow's memo and headers, and a failure's
+  details, are left as they are.
 - **Plain payloads pass.** A non-proto payload in a matched workflow is not checked.
 - **The system namespace policy has no message table.** It leaves everything in server workflows as is.
 - **Worker deployment version metadata** is user data in messages the policy leaves unsealed.

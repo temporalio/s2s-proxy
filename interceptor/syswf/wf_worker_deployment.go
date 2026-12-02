@@ -11,7 +11,8 @@ import (
 // ID prefix extends the deployment's. Their payloads are the messages listed
 // below and are left as they are, user-provided version metadata included,
 // until their user data is listed here as the scheduler's is. A message not
-// listed is an error. See [messages.payload].
+// listed is an error. See [messages.payload]. Each message is linked to its
+// definition in README.md.
 type workerDeployment struct{}
 
 func (workerDeployment) Name() string { return "worker deployment" }
