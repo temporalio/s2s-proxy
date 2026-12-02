@@ -94,3 +94,11 @@ func TestSchedulerLeavesPlainPayloads(t *testing.T) {
 	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 	require.Equal(t, payload.EncodeString("nominal").GetData(), p.GetData())
 }
+
+func TestSchedulerLeavesAMessageWithoutUserDataByteForByte(t *testing.T) {
+	p := schedulerPayload(t, encodingJSON, "temporal.server.api.schedule.v1.CancelWorkflowRequest", &schedspb.CancelWorkflowRequest{RequestId: "r"})
+	want := append([]byte(nil), p.GetData()...)
+
+	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
+	require.Equal(t, want, p.GetData())
+}
