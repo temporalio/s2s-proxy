@@ -457,7 +457,7 @@ func namespaceBinder(names NamespaceResolver, label func(string) string, strict 
 }
 
 // skipSystemPayloads returns a copy of opts that leaves payloads of system
-// executions as they are. See isSystemExecution.
+// executions as they are. See skipsSealing.
 func skipSystemPayloads(opts *proxy.VisitPayloadsOptions) *proxy.VisitPayloadsOptions {
 	if opts == nil {
 		return nil
@@ -465,7 +465,11 @@ func skipSystemPayloads(opts *proxy.VisitPayloadsOptions) *proxy.VisitPayloadsOp
 
 	skipping, visitor := *opts, opts.Visitor
 	skipping.Visitor = func(ctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
-		if isSystemExecution(ctx) {
+		skip, err := skipsSealing(ctx)
+		if err != nil {
+			return nil, markVisitError(err)
+		}
+		if skip {
 			return ps, nil
 		}
 
@@ -483,7 +487,11 @@ func skipSystemFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOp
 
 	skipping, visitor := *opts, opts.Visitor
 	skipping.Visitor = func(ctx *proxy.VisitFailuresContext, f *failure.Failure) error {
-		if isSystemExecution(ctx) {
+		skip, err := skipsSealing(ctx)
+		if err != nil {
+			return markVisitError(err)
+		}
+		if skip {
 			return nil
 		}
 

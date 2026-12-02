@@ -1073,3 +1073,16 @@ func TestAdminEncryptorSystemExecutionOpensAsIs(t *testing.T) {
 	require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
 	require.Equal(t, []string{"plain"}, data(activityDetails(reply)))
 }
+
+func TestAdminEncryptorFailsOnUnknownSystemWorkflow(t *testing.T) {
+	e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+	task := activityTaskIn("ns-id", payloads("data"))
+	task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-unknown:x"
+	reply := dlqReply(task)
+
+	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil })
+	require.Error(t, err)
+	_, ok := asVisitError(err)
+	require.True(t, ok)
+}

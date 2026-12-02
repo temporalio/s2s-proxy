@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/history/v1"
@@ -12,11 +11,11 @@ import (
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	"go.temporal.io/server/common/persistence/serialization"
-	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/protobuf/proto"
 
 	s2scommon "github.com/temporalio/s2s-proxy/common"
+	"github.com/temporalio/s2s-proxy/interceptor/syswf"
 )
 
 // AdminVisitOptions configures a visit over an admin service message.
@@ -87,20 +86,15 @@ func withWorkflowID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, workflowIDKey{}, id)
 }
 
-// systemWorkflowIDPrefix starts the ID of every workflow the server owns, such
-// as schedulers and worker deployments.
-const systemWorkflowIDPrefix = "temporal-sys-"
+// skipsSealing reports whether the part of an admin message being visited
+// belongs to a system execution whose payloads must cross as they are. A system
+// execution with no policy is an error. See [syswf.For].
+func skipsSealing(ctx context.Context) (bool, error) {
+	namespaceID, _ := namespaceIDFrom(ctx)
+	workflowID, _ := ctx.Value(workflowIDKey{}).(string)
 
-// isSystemExecution reports whether the part of an admin message being visited
-// belongs to the system namespace or to a server-owned workflow. The receiving
-// server replays these itself, so their payloads cannot be sealed.
-func isSystemExecution(ctx context.Context) bool {
-	if id, _ := namespaceIDFrom(ctx); id == primitives.SystemNamespaceID {
-		return true
-	}
-
-	id, _ := ctx.Value(workflowIDKey{}).(string)
-	return strings.HasPrefix(id, systemWorkflowIDPrefix)
+	action, err := syswf.For(syswf.ExecutionInfo{NamespaceID: namespaceID, WorkflowID: workflowID})
+	return action == syswf.Skip, err
 }
 
 // visitPayloadInPlace runs the payload visitor over p, a payload held directly by
