@@ -360,15 +360,19 @@ func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDesc
 		getter = "GetNamespaceId()"
 	}
 
-	// The workflow ID sits beside the namespace ID. A scope always sets it, to
-	// "" when there is none, so that it never inherits the outer message's.
+	// The workflow ID sits beside the namespace ID, directly or in the execution next to it. A scope
+	// always sets it, to "" when there is none, so that it never inherits the outer message's.
 	workflowID := `""`
 	path, ok := c.tables.NamespaceIDs[md.FullName()]
 	if !ok {
 		path = "namespace_id"
 	}
-	if g, err := namespaceIDGetter(md.FullName(), strings.TrimSuffix(path, "namespace_id")+"workflow_id"); err == nil {
-		workflowID = v + "." + g
+	beside := strings.TrimSuffix(path, "namespace_id")
+	for _, field := range []string{"workflow_id", "execution.workflow_id", "workflow_execution.workflow_id"} {
+		if g, err := namespaceIDGetter(md.FullName(), beside+field); err == nil {
+			workflowID = v + "." + g
+			break
+		}
 	}
 
 	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)\nctx = withWorkflowID(ctx, %s)", v, getter, workflowID)

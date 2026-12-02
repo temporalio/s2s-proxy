@@ -1259,3 +1259,54 @@ func TestAdminEncryptorFailsOnUnprefixedWorkflowInSystemNamespace(t *testing.T) 
 	_, ok := asVisitError(err)
 	require.True(t, ok)
 }
+
+// Raw history carries no workflow ID of its own, so the request's names whose events they are.
+func TestAdminEncryptorRecognisesSystemWorkflowInRawHistory(t *testing.T) {
+	marker := func(t *testing.T, details *common.Payloads) *adminservice.GetWorkflowExecutionRawHistoryV2Response {
+		t.Helper()
+
+		blob, err := serializer.SerializeEvents([]*history.HistoryEvent{{
+			EventId:   5,
+			EventType: enums.EVENT_TYPE_MARKER_RECORDED,
+			Attributes: &history.HistoryEvent_MarkerRecordedEventAttributes{
+				MarkerRecordedEventAttributes: &history.MarkerRecordedEventAttributes{
+					MarkerName: "MutableSideEffect",
+					Details:    map[string]*common.Payloads{"data": details},
+				},
+			},
+		}})
+		require.NoError(t, err)
+
+		return &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*common.DataBlob{blob}}
+	}
+
+	detailsOf := func(t *testing.T, reply *adminservice.GetWorkflowExecutionRawHistoryV2Response) *common.Payloads {
+		t.Helper()
+
+		events, err := serializer.DeserializeEvents(reply.GetHistoryBatches()[0])
+		require.NoError(t, err)
+
+		return events[0].GetMarkerRecordedEventAttributes().GetDetails()["data"]
+	}
+
+	for name, tc := range map[string]struct {
+		workflowID string
+		sealed     int
+	}{
+		"a system workflow's marker stays readable": {"temporal-sys-scheduler:s", 0},
+		"an ordinary workflow's is sealed":          {"wf", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+			req := &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+				NamespaceId: "ns-id",
+				Execution:   &common.WorkflowExecution{WorkflowId: tc.workflowID},
+			}
+			reply := marker(t, payloads("tweakables"))
+			require.NoError(t, adminCall(t, e.Unary, req, reply, func() error { return nil }))
+
+			require.Equal(t, tc.sealed, sealedCount(detailsOf(t, reply)))
+		})
+	}
+}

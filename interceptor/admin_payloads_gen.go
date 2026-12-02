@@ -1550,7 +1550,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 	case *serverapiadminservice.ReapplyEventsRequest:
 		{
 			ctx := withNamespaceID(ctx, root.GetNamespaceId())
-			ctx = withWorkflowID(ctx, "")
+			ctx = withWorkflowID(ctx, root.GetWorkflowExecution().GetWorkflowId())
 			y1 := root.GetEvents()
 			if err := visitEventBlob(ctx, opts, y1); err != nil {
 				return err

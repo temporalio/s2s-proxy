@@ -25,7 +25,10 @@ guard the first mistake, and short, reviewed field lists guard the second.
 ## How a payload reaches a policy
 
 1. The generated admin visitor (`interceptor/admin_payloads_gen.go`) puts the namespace ID and the
-   workflow ID of the message being visited on the context.
+   workflow ID of the message being visited on the context. A reply that names no execution, such as
+   raw history, takes the workflow ID of its request (`requestedWorkflowID` in
+   `interceptor/admin_encryptor.go`). Without it the events of a system workflow would be sealed,
+   and its worker would panic reading them. The compatibility suite in saas-s2s-proxy found this.
 2. `systemWorkflowPayloads` in `interceptor/admin_system_workflows.go` wraps the payload visitor. It
    calls `syswf.For` with that identity.
 3. `For` returns a policy, `nil` for an ordinary workflow (sealed whole, as before), or an error.
