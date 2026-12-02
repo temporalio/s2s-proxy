@@ -1042,7 +1042,9 @@ func TestSurfaceUnwrapsAVisitError(t *testing.T) {
 	require.Same(t, plain, surface(plain))
 }
 
-func TestAdminEncryptorSkipsSystemWorkflowExecutions(t *testing.T) {
+// Only the system namespace, which never replicates, is left alone. A system workflow in any other namespace
+// is sealed like any other unless a policy lists the position as one its worker reads.
+func TestAdminEncryptorSealsSystemWorkflowsByDefault(t *testing.T) {
 	task := func(namespaceID, workflowID string) *replication.ReplicationTask {
 		task := activityTaskIn(namespaceID, payloads("data"))
 		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
@@ -1055,8 +1057,8 @@ func TestAdminEncryptorSkipsSystemWorkflowExecutions(t *testing.T) {
 	}{
 		"ordinary":                  {task("ns-id", "wf-id"), 1},
 		"system workflow namespace": {task(primitives.SystemNamespaceID, "temporal-sys-tq-scanner"), 0},
-		"scheduler":                 {task("ns-id", "temporal-sys-scheduler:my-schedule"), 0},
-		"worker deployment":         {task("ns-id", "temporal-sys-worker-deployment:d"), 0},
+		"scheduler":                 {task("ns-id", "temporal-sys-scheduler:my-schedule"), 1},
+		"worker deployment":         {task("ns-id", "temporal-sys-worker-deployment:d"), 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
@@ -1068,7 +1070,7 @@ func TestAdminEncryptorSkipsSystemWorkflowExecutions(t *testing.T) {
 	}
 }
 
-func TestAdminEncryptorSystemWorkflowExecutionOpensAsIs(t *testing.T) {
+func TestAdminEncryptorSystemWorkflowOpensPlainPayloads(t *testing.T) {
 	e := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
 
 	task := activityTask(payloads("plain"))
@@ -1209,7 +1211,7 @@ func TestAdminEncryptorReportsSystemWorkflowPayloads(t *testing.T) {
 }
 
 func TestAdminEncryptorSystemWorkflowFailuresAndOpaqueData(t *testing.T) {
-	t.Run("failures of a system workflow are not sealed", func(t *testing.T) {
+	t.Run("failures of a system workflow are sealed like any other", func(t *testing.T) {
 		cfg := reverseConfig(&fakeVault{})
 		cfg.EncodeFailures = true
 		e := requireAdminEncryptor(t, cfg)
@@ -1220,7 +1222,7 @@ func TestAdminEncryptorSystemWorkflowFailuresAndOpaqueData(t *testing.T) {
 		reply := dlqReply(task)
 
 		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
-		require.Equal(t, "system message", reply.GetReplicationTasks()[0].GetSyncActivityTaskAttributes().GetLastFailure().GetMessage())
+		requireFailureSealed(t, reply.GetReplicationTasks()[0].GetSyncActivityTaskAttributes().GetLastFailure())
 	})
 
 	t.Run("failures of an ordinary workflow still are", func(t *testing.T) {

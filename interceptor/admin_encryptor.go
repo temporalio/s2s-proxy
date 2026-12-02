@@ -122,8 +122,10 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		bind := namespaceBinder(cfg.Namespaces, cfg.Label, cfg.StrictNamespaces, cfg.NamespaceObserver)
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
+		restore := visitFailureOpts(restoreFailure)
+
 		var err error
-		if open, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, codec.Chain.Decode), true, cfg.SystemWorkflowObserver), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		if open, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, codec.Chain.Decode), restore, nil, cfg.SystemWorkflowObserver), restore, true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -133,8 +135,9 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 				encode = visitFailureOpts(encodeFailure)
 			}
 
-			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, sealFn), false, cfg.SystemWorkflowObserver), systemWorkflowFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			sealed := alreadySealed(cfg.AlreadySealedEncodings)
+			sealFn := sealUnlessSealed(sealed)
+			if seal, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, sealFn), encode, sealed, cfg.SystemWorkflowObserver), systemWorkflowFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}

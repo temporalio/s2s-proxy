@@ -1,60 +1,56 @@
 package syswf
 
 import (
-	"go.temporal.io/api/common/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
 	schedspb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/common/primitives"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// scheduler is the workflow behind a schedule. It reads its own messages out of
-// its payloads, so a payload is not sealed whole: it is decoded, and only the
-// user data inside it is sealed. The rest stays readable.
+// scheduler is the workflow behind a schedule. Everything it holds is sealed except
+// what its worker decodes, and the Readable positions and the readable paths in
+// schedulerMessages are all of that.
 //
-// What its worker reads, in service/worker/scheduler/workflow.go of the server at
-// the version in go.mod: it decodes its own ScheduleInfo memo (around line 1235)
-// and its tweakables (1328), both non-proto and so left readable. It copies the
-// action's input, memo and headers, the last completion result and the continued
-// failure into the start request without decoding them (943-951, 1499-1530). Only
-// the input and the result are sealed here. The rest is left as it is.
+// What its worker decodes, in service/worker/scheduler/workflow.go of the server at
+// the version in go.mod:
+//   - its own ScheduleInfo memo field (1235, 1281);
+//   - the tweakables, which it records with MutableSideEffect (1328), and the
+//     other markers the SDK writes for its side effects and local activities.
+//
+// What it only copies on, and so can be sealed: the action's input, memo, headers
+// and user metadata, the last completion result and the continued failure
+// (943-953, 1499-1531). The watched workflow's failure message is read once, to
+// write a note when a schedule pauses on failure (932), which then holds
+// "Encoded failure" in place of the message.
 //
 // A payload that holds a message this file does not list is an error. See
-// [messages.payload]. Each message is linked to its definition in README.md.
+// [Policy.Payload]. Each message is linked to its definition in README.md.
 var scheduler = &Policy{
 	Name:     "scheduler",
 	Prefix:   primitives.ScheduleWorkflowIDPrefix,
 	Messages: schedulerMessages,
+	Opaque: map[protoreflect.FullName]string{
+		"temporal.api.schedule.v1.ScheduleSpec.timezone_data": "an IANA time zone database the customer names a zone from, which the worker reads to compute fire times",
+		"temporal.api.common.v1.Callback.Internal.data":       "set only on completion callbacks, which the scheduler never asks for when it starts a workflow",
+	},
+	Readable: []Readable{
+		sdkMarkers,
+		{
+			Parent: "temporal.api.common.v1.Memo",
+			Key:    "ScheduleInfo",
+			Why:    "decoded by the worker to keep the schedule's list info up to date (workflow.go:1235, 1281)",
+		},
+	},
 }
 
 // schedulerMessages is every message type a scheduler payload may hold, by the
 // name its payload carries.
 var schedulerMessages = messages{
-	"temporal.server.api.schedule.v1.StartScheduleArgs": {
-		new: func() proto.Message { return &schedspb.StartScheduleArgs{} },
-		userData: func(m proto.Message) []*common.Payloads {
-			args := m.(*schedspb.StartScheduleArgs)
-			return append(actionData(args.GetSchedule()), args.GetState().GetLastCompletionResult())
-		},
-	},
-	"temporal.server.api.schedule.v1.FullUpdateRequest": {
-		new: func() proto.Message { return &schedspb.FullUpdateRequest{} },
-		userData: func(m proto.Message) []*common.Payloads {
-			return actionData(m.(*schedspb.FullUpdateRequest).GetSchedule())
-		},
-	},
-	"temporal.server.api.schedule.v1.StartWorkflowRequest": {
-		new: func() proto.Message { return &schedspb.StartWorkflowRequest{} },
-		userData: func(m proto.Message) []*common.Payloads {
-			return []*common.Payloads{m.(*schedspb.StartWorkflowRequest).GetRequest().GetInput()}
-		},
-	},
-	"temporal.server.api.schedule.v1.WatchWorkflowResponse": {
-		new: func() proto.Message { return &schedspb.WatchWorkflowResponse{} },
-		userData: func(m proto.Message) []*common.Payloads {
-			return []*common.Payloads{m.(*schedspb.WatchWorkflowResponse).GetResult()}
-		},
-	},
+	"temporal.server.api.schedule.v1.StartScheduleArgs":        {new: func() proto.Message { return &schedspb.StartScheduleArgs{} }},
+	"temporal.server.api.schedule.v1.FullUpdateRequest":        {new: func() proto.Message { return &schedspb.FullUpdateRequest{} }},
+	"temporal.server.api.schedule.v1.StartWorkflowRequest":     {new: func() proto.Message { return &schedspb.StartWorkflowRequest{} }},
+	"temporal.server.api.schedule.v1.WatchWorkflowResponse":    {new: func() proto.Message { return &schedspb.WatchWorkflowResponse{} }},
 	"temporal.server.api.schedule.v1.StartWorkflowResponse":    {new: func() proto.Message { return &schedspb.StartWorkflowResponse{} }},
 	"temporal.server.api.schedule.v1.WatchWorkflowRequest":     {new: func() proto.Message { return &schedspb.WatchWorkflowRequest{} }},
 	"temporal.server.api.schedule.v1.CancelWorkflowRequest":    {new: func() proto.Message { return &schedspb.CancelWorkflowRequest{} }},
@@ -63,13 +59,7 @@ var schedulerMessages = messages{
 
 	// The scheduler caches its next fire times in a marker, which its worker reads back.
 	"temporal.server.api.schedule.v1.NextTimeCache": {new: func() proto.Message { return &schedspb.NextTimeCache{} }},
-	// The SDK wraps the value of a MutableSideEffect marker in a bare Payloads. For the scheduler that
-	// is its tweakables, which its worker decodes on every replay, so they stay readable. Nothing the
-	// user supplied travels this way.
-	"temporal.api.common.v1.Payloads": {new: func() proto.Message { return &common.Payloads{} }},
-}
 
-// actionData returns the user data of the workflow a schedule starts.
-func actionData(s *schedulepb.Schedule) []*common.Payloads {
-	return []*common.Payloads{s.GetAction().GetStartWorkflow().GetInput()}
+	// The SDK's wrapper of a side effect's value. See payloadsWrapper.
+	payloadsWrapperName: payloadsWrapper,
 }

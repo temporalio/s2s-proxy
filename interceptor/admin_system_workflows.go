@@ -6,7 +6,6 @@ import (
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/proxy"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/temporalio/s2s-proxy/interceptor/syswf"
 )
@@ -19,12 +18,20 @@ type SystemWorkflowObserver interface {
 }
 
 // systemWorkflowPayloads returns a copy of opts that leaves the payloads of system
-// executions to their policy. See [syswf.For]. The policy seals what it means
-// to seal, through opts as they were.
-func systemWorkflowPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs SystemWorkflowObserver) *proxy.VisitPayloadsOptions {
+// executions to their policy. See [syswf.For]. The policy seals what it means to
+// seal through opts and failures as they were. sealed says what counts as sealed
+// when sealing, and is nil when opening.
+func systemWorkflowPayloads(
+	opts *proxy.VisitPayloadsOptions,
+	failures *proxy.VisitFailuresOptions,
+	sealed func(*common.Payload) bool,
+	obs SystemWorkflowObserver,
+) *proxy.VisitPayloadsOptions {
 	if opts == nil {
 		return nil
 	}
+
+	open := sealed == nil
 
 	wrapped, visitor := *opts, opts.Visitor
 	wrapped.Visitor = func(ctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
@@ -44,29 +51,37 @@ func systemWorkflowPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs Sys
 			obs.SystemWorkflowPayloads(policy.Name, direction, info.NamespaceID, info.WorkflowID)
 		}
 
-		out := make([]*common.Payload, len(ps))
-		for i, p := range ps {
-			out[i] = proto.Clone(p).(*common.Payload)
-			err := policy.Payload(syswf.Payload{
-				Open:    open,
-				Payload: out[i],
-				Visit:   func(m *common.Payloads) error { return markVisitError(proxy.VisitPayloads(ctx, m, *opts)) },
-			})
-			if err != nil {
+		sealer := syswf.Sealer{
+			Open: open,
+			Payloads: func(ps []*common.Payload) ([]*common.Payload, error) {
+				out, err := opts.Visitor(&proxy.VisitPayloadsContext{Context: ctx}, ps)
+				return out, markVisitError(err)
+			},
+			Sealed: sealed,
+		}
+		if failures != nil {
+			sealer.Failures = func(f *failure.Failure) error {
+				return markVisitError(proxy.VisitFailures(ctx, f, *failures))
+			}
+		}
+
+		// The payloads are changed where they are, which is how the policy finds the key one has in its parent.
+		for _, p := range ps {
+			if err := policy.Payload(syswf.Payload{Parent: ctx.Parent, Payload: p, Sealer: sealer}); err != nil {
 				return nil, markVisitError(fmt.Errorf("%s payload: %w", policy.Name, err))
 			}
 		}
 
-		return out, nil
+		return ps, nil
 	}
 
 	return &wrapped
 }
 
 // systemWorkflowFailures returns a copy of opts that leaves the failures of system
-// executions as they are when sealing, whatever their policy. Opening still
-// restores them. The system worker cannot decode a sealed failure, and no policy
-// has yet shown that its workflow never reads one, so none is sealed.
+// executions to their policy when sealing: a policy for a workflow that never
+// replicates leaves them as they are, and any other seals them. Opening is not
+// wrapped, since it restores whatever was sealed.
 func systemWorkflowFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
 	if opts == nil {
 		return nil
@@ -78,7 +93,7 @@ func systemWorkflowFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailur
 		if err != nil {
 			return markVisitError(err)
 		}
-		if policy != nil {
+		if policy != nil && policy.LeavesFailures() {
 			return nil
 		}
 

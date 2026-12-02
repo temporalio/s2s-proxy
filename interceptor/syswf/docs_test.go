@@ -46,6 +46,8 @@ func TestReadmeLinksEveryMessage(t *testing.T) {
 		names = append(names, name)
 	}
 	names = append(names, deploymentMessageNames...)
+	names = append(names, deploymentAPIMessageNames...)
+	names = append(names, computeAPIMessageNames...)
 
 	for _, name := range names {
 		repo, tag := "temporalio/temporal/blob/"+server+"/proto/internal/", server
@@ -53,7 +55,7 @@ func TestReadmeLinksEveryMessage(t *testing.T) {
 			repo, tag = "temporalio/api/blob/"+api+"/", api
 		}
 
-		pattern := regexp.MustCompile("\\[`" + regexp.QuoteMeta(name) + "`\\]\\(https://github.com/" + regexp.QuoteMeta(repo) + `\S+message\.proto#L\d+\)`)
+		pattern := regexp.MustCompile("\\[`" + regexp.QuoteMeta(name) + "`\\]\\(https://github.com/" + regexp.QuoteMeta(repo) + `\S+\.proto#L\d+\)`)
 		require.Regexp(t, pattern, string(readme), "README.md must link %s at %s", name, tag)
 	}
 }

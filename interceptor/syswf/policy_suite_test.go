@@ -1,6 +1,7 @@
 package syswf
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -8,6 +9,7 @@ import (
 	"go.temporal.io/server/common/payload"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 var encodings = []string{"json/protobuf", "binary/protobuf"}
@@ -26,14 +28,6 @@ func TestPolicies(t *testing.T) {
 			requirePolicyFailsClosed(t, p)
 		})
 	}
-}
-
-// visits counts the payloads a policy hands to the encryptor to seal or open.
-type visits struct{ n int }
-
-func (v *visits) visit(*common.Payloads) error {
-	v.n++
-	return nil
 }
 
 func protoPayload(t *testing.T, encoding, name string, m proto.Message) *common.Payload {
@@ -63,33 +57,36 @@ func requirePolicyFailsClosed(t *testing.T, p *Policy) {
 		require.True(t, got == p, "claimed by %q first", got.Name)
 	})
 
-	t.Run("a plain value is not sealed, and is opened", func(t *testing.T) {
-		v := &visits{}
-		plain := payload.EncodeString("value")
-		require.NoError(t, p.Payload(Payload{Payload: plain, Visit: v.visit}))
-		require.Zero(t, v.n)
-		require.Equal(t, payload.EncodeString("value").GetData(), plain.GetData())
-
-		require.NoError(t, p.Payload(Payload{Open: true, Payload: payload.EncodeString("value"), Visit: v.visit}))
-		require.Equal(t, 1, v.n, "a payload a peer sealed whole still opens")
-	})
-
 	if p.Messages == nil {
-		t.Run("every payload is left as it is", func(t *testing.T) {
-			for _, encoding := range encodings {
-				v := &visits{}
-				unknown := &common.Payload{
-					Metadata: map[string][]byte{metadataEncoding: []byte(encoding), metadataMessageType: []byte("some.Message")},
-					Data:     []byte("data"),
-				}
+		t.Run("everything is left as it is, and opened", func(t *testing.T) {
+			for _, plain := range []*common.Payload{
+				payload.EncodeString("value"),
+				{Metadata: map[string][]byte{metadataEncoding: []byte("binary/protobuf"), metadataMessageType: []byte("some.Message")}, Data: []byte("data")},
+			} {
+				var calls int
+				want := string(plain.GetData())
 
-				require.NoError(t, p.Payload(Payload{Payload: unknown, Visit: v.visit}))
-				require.Zero(t, v.n)
-				require.Equal(t, []byte("data"), unknown.GetData())
+				require.NoError(t, p.Payload(Payload{Payload: plain, Sealer: stubSealer(false, &calls)}))
+				require.Zero(t, calls)
+				require.Equal(t, want, string(plain.GetData()))
+
+				require.NoError(t, p.Payload(Payload{Payload: proto.Clone(plain).(*common.Payload), Sealer: stubSealer(true, &calls)}))
+				require.Equal(t, 1, calls, "a payload a peer sealed whole still opens")
 			}
 		})
 		return
 	}
+
+	t.Run("a plain value is sealed, and opened, unless a position says its worker reads it", func(t *testing.T) {
+		var calls int
+		plain := payload.EncodeString("value")
+		require.NoError(t, p.Payload(Payload{Payload: plain, Sealer: stubSealer(false, &calls)}))
+		require.Equal(t, 1, calls)
+		require.True(t, sealedPayload(plain), "nothing named it readable, so it is sealed")
+
+		require.NoError(t, p.Payload(Payload{Payload: payload.EncodeString("value"), Sealer: stubSealer(true, &calls)}))
+		require.Equal(t, 2, calls)
+	})
 
 	t.Run("an unknown message type is an error", func(t *testing.T) {
 		for _, encoding := range encodings {
@@ -98,7 +95,7 @@ func requirePolicyFailsClosed(t *testing.T, p *Policy) {
 					Metadata: map[string][]byte{metadataEncoding: []byte(encoding), metadataMessageType: []byte(name)},
 					Data:     []byte("{}"),
 				}
-				require.Error(t, p.Payload(Payload{Payload: unknown, Visit: (&visits{}).visit}), "%s %q", encoding, name)
+				require.Error(t, p.Payload(Payload{Payload: unknown, Sealer: stubSealer(false, nil)}), "%s %q", encoding, name)
 			}
 		}
 	})
@@ -107,67 +104,85 @@ func requirePolicyFailsClosed(t *testing.T, p *Policy) {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, protoreflect.FullName(name), msg.new().ProtoReflect().Descriptor().FullName(), "the table key must be the message's name")
 
+			for _, path := range msg.readable {
+				_, err := detach(msg.new().ProtoReflect(), path)
+				require.NoError(t, err, "a readable path has to name a field")
+			}
+
 			for _, encoding := range encodings {
 				empty := protoPayload(t, encoding, name, msg.new())
 				want := string(empty.GetData())
-				v := &visits{}
 
-				require.NoError(t, p.Payload(Payload{Payload: empty, Visit: v.visit}))
-				if msg.userData == nil {
-					require.Equal(t, want, string(empty.GetData()), "%s: nothing to seal, so nothing changes", encoding)
-					require.Zero(t, v.n)
-				}
+				require.NoError(t, p.Payload(Payload{Payload: empty, Sealer: stubSealer(false, nil)}))
+				require.Equal(t, want, string(empty.GetData()), "%s: nothing in it to seal, so nothing changes", encoding)
 
-				if msg.userData != nil {
+				if holdsData(msg.new().ProtoReflect().Descriptor()) {
 					garbage := &common.Payload{
 						Metadata: map[string][]byte{metadataEncoding: []byte(encoding), metadataMessageType: []byte(name)},
 						Data:     []byte{0xff, 0xff, 0xff},
 					}
-					require.Error(t, p.Payload(Payload{Payload: garbage, Visit: v.visit}), "%s: a payload that does not decode is an error", encoding)
+					require.Error(t, p.Payload(Payload{Payload: garbage, Sealer: stubSealer(false, nil)}), "%s: a payload that does not decode is an error", encoding)
 				}
 			}
 		})
 	}
-}
 
-// requireOnlyUserDataChanges seals a payload holding m, a message of the policy's
-// table, and requires that nothing but its user data changed. The system worker
-// cannot open a sealed payload, so whatever it reads has to come through as it
-// was. m must set the fields the workflow reads, so that this means something.
-func requireOnlyUserDataChanges(t *testing.T, p *Policy, name string, m proto.Message) {
-	t.Helper()
-
-	msg, ok := p.Messages[name]
-	require.True(t, ok, name)
-	require.NotNil(t, msg.userData, "%s holds no user data", name)
-
-	for _, encoding := range encodings {
-		t.Run(encoding, func(t *testing.T) {
-			sealed := protoPayload(t, encoding, name, m)
-			require.NoError(t, p.Payload(Payload{Payload: sealed, Visit: mark}))
-
-			before, after := msg.new(), msg.new()
-			require.NoError(t, codecs[encoding].unmarshal(protoPayload(t, encoding, name, m).GetData(), before))
-			require.NoError(t, codecs[encoding].unmarshal(sealed.GetData(), after))
-			require.False(t, proto.Equal(before, after), "the user data was sealed")
-
-			for _, side := range []proto.Message{before, after} {
-				for _, data := range msg.userData(side) {
-					if data != nil {
-						proto.Reset(data)
-					}
-				}
-			}
-			require.True(t, proto.Equal(before, after), "something other than user data changed:\nbefore %v\nafter  %v", before, after)
+	for _, r := range p.Readable {
+		t.Run("readable "+string(r.Parent), func(t *testing.T) {
+			require.NotEmpty(t, r.Why, "a readable position has to say what reads it")
+			_, err := protoregistry.GlobalTypes.FindMessageByName(r.Parent)
+			require.NoError(t, err, "a readable position has to name a message")
 		})
 	}
 }
 
-// mark is a Visit that stamps every payload it reaches, standing in for sealing.
-func mark(ps *common.Payloads) error {
-	for _, p := range ps.GetPayloads() {
-		p.Data = append([]byte("S:"), p.GetData()...)
+// opaqueFields collects the bytes and Any fields reachable in md. The walk cannot look inside either, so a
+// message that holds one could hold user data it never sealed.
+func opaqueFields(md protoreflect.MessageDescriptor, seen map[protoreflect.FullName]bool, found map[protoreflect.FullName]bool) {
+	if seen[md.FullName()] || payloadNames[md.FullName()] && md.FullName() != "google.protobuf.Any" {
+		return
 	}
+	seen[md.FullName()] = true
 
-	return nil
+	fields := md.Fields()
+	for i := 0; i < fields.Len(); i++ {
+		fd := fields.Get(i)
+		if fd.IsMap() {
+			fd = fd.MapValue()
+		}
+
+		switch {
+		case fd.Kind() == protoreflect.BytesKind:
+			found[fields.Get(i).FullName()] = true
+		case fd.Kind() == protoreflect.MessageKind && fd.Message().FullName() == "google.protobuf.Any":
+			found[fields.Get(i).FullName()] = true
+		case fd.Kind() == protoreflect.MessageKind:
+			opaqueFields(fd.Message(), seen, found)
+		}
+	}
+}
+
+// A message a policy accepts may not hold a bytes or Any field that nobody classified. Such a field can carry
+// a serialized payload the walk cannot see, and the build says so rather than leaving it for a replay to find.
+// Each one a policy's workflow really has is listed, with why it holds no user data.
+func TestPolicyMessagesHoldNoUnclassifiedOpaqueField(t *testing.T) {
+	for _, p := range policies {
+		var unlisted []string
+		for name, msg := range p.Messages {
+			found := map[protoreflect.FullName]bool{}
+			opaqueFields(msg.new().ProtoReflect().Descriptor(), map[protoreflect.FullName]bool{}, found)
+
+			for field := range found {
+				if _, listed := p.Opaque[field]; !listed {
+					unlisted = append(unlisted, string(field)+" (in "+name+")")
+				}
+			}
+		}
+		sort.Strings(unlisted)
+		require.Empty(t, unlisted, "%s accepts messages with bytes or Any fields no one has classified. Say in its Opaque why each holds no user data, or seal it", p.Name)
+
+		for field, why := range p.Opaque {
+			require.NotEmpty(t, why, "%s: %s needs a reason", p.Name, field)
+		}
+	}
 }
