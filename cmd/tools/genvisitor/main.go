@@ -9,8 +9,21 @@ import (
 	// Import to populate the protoregistry
 	_ "go.temporal.io/api/workflowservice/v1"
 	_ "go.temporal.io/server/api/adminservice/v1"
+	// Only the admin-payloads target wants these, for its system workflow
+	// inputs; see adminOnlyPackages.
+	_ "go.temporal.io/server/api/batch/v1"
+	_ "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/common/log"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
+
+// adminOnlyPackages are registered for the admin-payloads target alone. The
+// utf8 target walks every registered message, so it skips these to keep its
+// output what it was before they were imported.
+var adminOnlyPackages = map[protoreflect.FullName]bool{
+	"temporal.server.api.batch.v1":    true,
+	"temporal.server.api.schedule.v1": true,
+}
 
 func main() {
 	debugFlag := flag.Bool("debug", false, "enable debug logs to stderr")

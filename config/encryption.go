@@ -60,6 +60,32 @@ type (
 	// server. Default, Replication, and Overrides are validated whether or not
 	// Enabled is set, so a broken policy gets reported before someone switches
 	// it on.
+	//
+	// Payloads of the server's own system workflows, the runs on its reserved
+	// per-namespace task queues and every run in the temporal-system namespace
+	// (schedules, batch operations, worker deployments), cross unsealed so the
+	// peer's server can run them after a handover. Customer payloads nested
+	// inside them, such as the input of the workflow a schedule starts, stay
+	// sealed, and so do customer failures nested inside them when Failures is
+	// set. Their memos are customer data too and are sealed, except for the
+	// keys the server writes and reads itself (ScheduleInfo, batch_operation_*,
+	// WorkerDeploymentMemo). Search attributes stay readable, as for every
+	// run, and so do the details of a serverless compute provider or scaler in
+	// a worker deployment's compute config, which the server reads. Telling
+	// those runs apart takes the admin service's
+	// GetWorkflowExecutionRawHistoryV2, which reads a run's started event and is
+	// one of the few calls a namespace in handover still answers, and
+	// DescribeNamespace when a run's namespace has to be looked up. Both go to
+	// the local cluster with the credentials the proxy forwards to it, the same
+	// as namespace resolution, so whenever keys are configured those
+	// credentials must allow both. CHASM (V2) schedules are not supported yet.
+	// An older proxy cannot open the nested payloads sealed inside system
+	// payloads, so once system runs have replicated, don't roll the receiving
+	// proxy back below this version. The server protos the proxy is built with
+	// must be at least as new as the servers on both sides: a system payload
+	// with fields or types the proxy does not know fails to seal, stalling
+	// replication, and is passed to the local cluster unopened, counted in
+	// enc_nested_open_skipped_total.
 	EncryptionConfig struct {
 		// Seal payloads leaving for the peer, which requires Default to be set.
 		// Opening does not depend on it: with Enabled off but Default still set,

@@ -1,8 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,11 +13,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	batchpb "go.temporal.io/api/batch/v1"
 	commonpb "go.temporal.io/api/common/v1"
+	deploymentpb "go.temporal.io/api/deployment/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	replicationpb "go.temporal.io/api/replication/v1"
+	schedulepb "go.temporal.io/api/schedule/v1"
 	taskqueuepb "go.temporal.io/api/taskqueue/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/proxy/pkg/codec"
 	"go.temporal.io/server/api/historyservice/v1"
 	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/log"
@@ -50,6 +58,7 @@ type (
 
 		proxyAOutbound string
 		proxyBOutbound string
+		muxAddress     string
 
 		// Case A: Multi-proxy setup
 		proxyA1 *s2sproxy.Proxy
@@ -79,6 +88,8 @@ type (
 		loadBalancerCPort string
 
 		setupMode SetupMode
+		// configName is the testConfigs entry the suite runs under.
+		configName string
 
 		shardCountA       int
 		shardCountB       int
@@ -223,6 +234,7 @@ func TestReplicationFailoverTestSuite(t *testing.T) {
 				shardCountConfigB: tc.ShardCountConfigB,
 				workflowsPerPair:  tc.WorkflowsPerPair,
 				setupMode:         tc.SetupMode,
+				configName:        tc.Name,
 			}
 			suite.Run(t, s)
 		})
@@ -276,6 +288,7 @@ func (s *ReplicationTestSuite) setupSimple() {
 
 	s.proxyAOutbound = proxyAOutbound
 	s.proxyBOutbound = proxyBOutbound
+	s.muxAddress = muxServerAddress
 
 	proxyBShardConfig := s.shardCountConfigB
 	if proxyBShardConfig.Mode == config.ShardCountLCM || proxyBShardConfig.Mode == config.ShardCountRouting {
@@ -283,7 +296,7 @@ func (s *ReplicationTestSuite) setupSimple() {
 		proxyBShardConfig.RemoteShardCount = int32(s.shardCountA)
 	}
 
-	s.proxyA = createProxy(s.logger, s.T(), "proxy-a", "", proxyAOutbound, muxServerAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "", "", 0, nil, nil)
+	s.proxyA = createProxy(s.logger, s.T(), "proxy-a", "", proxyAOutbound, muxServerAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "", "", 0, nil, nil, sealLeavingClusterA)
 	s.proxyB = createProxy(s.logger, s.T(), "proxy-b", "", proxyBOutbound, muxServerAddress, s.clusterB, config.ConnTypeMuxServer, proxyBShardConfig, "", "", 0, nil, nil)
 }
 
@@ -346,8 +359,8 @@ func (s *ReplicationTestSuite) setupMultiProxy() {
 	s.NoError(err, "Failed to start load balancer C")
 
 	muxLoadBalancerBAddress := fmt.Sprintf("localhost:%s", loadBalancerBPort)
-	s.proxyA1 = createProxy(s.logger, s.T(), "proxy-a-1", proxyA1Address, s.proxyA1Outbound, muxLoadBalancerBAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "proxy-node-a-1", "127.0.0.1", s.proxyA1MemberlistPort, nil, proxyAddressesA)
-	s.proxyA2 = createProxy(s.logger, s.T(), "proxy-a-2", proxyA2Address, s.proxyA2Outbound, muxLoadBalancerBAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "proxy-node-a-2", "127.0.0.1", s.proxyA2MemberlistPort, []string{fmt.Sprintf("127.0.0.1:%d", s.proxyA1MemberlistPort)}, proxyAddressesA)
+	s.proxyA1 = createProxy(s.logger, s.T(), "proxy-a-1", proxyA1Address, s.proxyA1Outbound, muxLoadBalancerBAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "proxy-node-a-1", "127.0.0.1", s.proxyA1MemberlistPort, nil, proxyAddressesA, sealLeavingClusterA)
+	s.proxyA2 = createProxy(s.logger, s.T(), "proxy-a-2", proxyA2Address, s.proxyA2Outbound, muxLoadBalancerBAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "proxy-node-a-2", "127.0.0.1", s.proxyA2MemberlistPort, []string{fmt.Sprintf("127.0.0.1:%d", s.proxyA1MemberlistPort)}, proxyAddressesA, sealLeavingClusterA)
 }
 
 func (s *ReplicationTestSuite) TearDownSuite() {
@@ -888,4 +901,351 @@ func (s *ReplicationTestSuite) verifyShardDistribution(workflows []*WorkflowDist
 		tag.NewStringTag("sourceCoverage", fmt.Sprintf("%v", sourceShardCoverage)),
 		tag.NewStringTag("targetCoverage", fmt.Sprintf("%v", targetShardCoverage)),
 	)
+}
+
+// testEncryptionKeyURI is a fixed 32-byte key the testing:// scheme opens
+// without a KMS.
+var testEncryptionKeyURI = "testing://" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+
+// sealLeavingClusterA gives cluster A's proxies keys, so payloads leaving A for
+// B are sealed and payloads coming back are opened. B's proxies hold no keys,
+// so B keeps what A's proxies sealed, the way an untrusted peer would. Keys on
+// both sides would open everything again on its way into B, which would hide
+// whether B can run A's system workflows from what it was sent.
+//
+// Every suite config, simple and multi-proxy alike, gives A's proxies this,
+// so every test in the suite, not just the system workflow ones, replicates
+// through sealing proxies.
+//
+// The server replicates CHASM state alongside workflow mutable state, which
+// cannot be sealed, so replication needs allowOpaquePlaintext to flow at all.
+func sealLeavingClusterA(c *config.ClusterConnConfig) {
+	c.EncryptionConfig = config.EncryptionConfig{
+		Enabled:              true,
+		Default:              &config.KeyPolicy{URI: testEncryptionKeyURI, Duration: time.Hour},
+		NamespaceBinding:     config.NamespaceBindingOff,
+		AllowOpaquePlaintext: true,
+	}
+}
+
+// TestSystemWorkflowsSurviveHandover starts a schedule, a batch operation and a
+// worker deployment version on A, fails the namespace over to B, and checks
+// that B's own server workers carry them on. They only can if A's proxy sent
+// their runs readable. The customer payload the schedule starts its workflows
+// with must still reach B sealed.
+func (s *ReplicationTestSuite) TestSystemWorkflowsSurviveHandover() {
+	if s.configName != "Simple_SingleShard" {
+		s.T().Skip("System workflow handover does not depend on shard layout; one config covers it")
+	}
+
+	ctx := context.Background()
+	clientA := s.clusterA.FrontendClient()
+	clientB := s.clusterB.FrontendClient()
+	suffix := common.GenerateRandomString(8)
+	input := &commonpb.Payloads{Payloads: []*commonpb.Payload{{
+		Metadata: map[string][]byte{"encoding": []byte("json/plain")},
+		Data:     []byte(`"customer-secret"`),
+	}}}
+
+	scheduleID := "sched-" + suffix
+	_, err := clientA.CreateSchedule(ctx, &workflowservice.CreateScheduleRequest{
+		Namespace:  s.namespace,
+		ScheduleId: scheduleID,
+		Schedule: &schedulepb.Schedule{
+			Spec: &schedulepb.ScheduleSpec{
+				Interval: []*schedulepb.IntervalSpec{{Interval: durationpb.New(time.Second)}},
+			},
+			Action: &schedulepb.ScheduleAction{
+				Action: &schedulepb.ScheduleAction_StartWorkflow{StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
+					WorkflowId:   "sched-wf-" + suffix,
+					WorkflowType: &commonpb.WorkflowType{Name: "scheduled-workflow"},
+					TaskQueue:    &taskqueuepb.TaskQueue{Name: "tq-sched-" + suffix, Kind: enumspb.TASK_QUEUE_KIND_NORMAL},
+					Input:        input,
+				}},
+			},
+			// Nothing runs the started workflows, so they never close. Overlap
+			// has to be allowed for the schedule to keep starting new ones.
+			Policies: &schedulepb.SchedulePolicies{OverlapPolicy: enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL},
+		},
+		// The schedule's memo becomes the scheduler run's memo: customer data.
+		Memo:      &commonpb.Memo{Fields: map[string]*commonpb.Payload{"customer": input.GetPayloads()[0]}},
+		Identity:  "test",
+		RequestId: common.GenerateRandomString(16),
+	})
+	s.NoError(err, "Failed to create schedule")
+	defer s.deleteSchedule(scheduleID)
+
+	target := &WorkflowDistribution{WorkflowID: "batch-target-" + suffix, TaskQueue: "tq-batch-" + suffix}
+	s.NoError(s.startSimpleWorkflow(ctx, clientA, target))
+
+	jobID := "batch-" + suffix
+	_, err = clientA.StartBatchOperation(ctx, &workflowservice.StartBatchOperationRequest{
+		Namespace: s.namespace,
+		JobId:     jobID,
+		Reason:    "handover test",
+		TargetExecutions: []*commonpb.Execution{{
+			Type:       enumspb.EXECUTION_TYPE_WORKFLOW,
+			BusinessId: target.WorkflowID,
+		}},
+		Operation: &workflowservice.StartBatchOperationRequest_SignalOperation{
+			SignalOperation: &batchpb.BatchOperationSignal{Signal: "ping", Input: input, Identity: "test"},
+		},
+	})
+	s.NoError(err, "Failed to start batch operation")
+
+	deploymentName := "deploy-" + suffix
+	_, err = clientA.CreateWorkerDeployment(ctx, &workflowservice.CreateWorkerDeploymentRequest{
+		Namespace:      s.namespace,
+		DeploymentName: deploymentName,
+		Identity:       "test",
+		RequestId:      common.GenerateRandomString(16),
+	})
+	s.NoError(err, "Failed to create worker deployment")
+	_, err = clientA.CreateWorkerDeploymentVersion(ctx, &workflowservice.CreateWorkerDeploymentVersionRequest{
+		Namespace:         s.namespace,
+		DeploymentVersion: &deploymentpb.WorkerDeploymentVersion{DeploymentName: deploymentName, BuildId: "build-1"},
+		Identity:          "test",
+		RequestId:         common.GenerateRandomString(16),
+	})
+	s.NoError(err, "Failed to create worker deployment version")
+
+	before, err := clientA.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+		Namespace:  s.namespace,
+		ScheduleId: scheduleID,
+	})
+	s.NoError(err, "Failed to describe schedule on A")
+
+	s.failoverNamespace(ctx, s.namespace, s.clusterB.ClusterName())
+	handedOver := time.Now()
+
+	// A run B's scheduler started itself, after the handover.
+	var (
+		started *commonpb.WorkflowExecution
+		memo    *commonpb.Memo
+	)
+	s.Eventually(func() bool {
+		desc, err := clientB.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+			Namespace:  s.namespace,
+			ScheduleId: scheduleID,
+		})
+		if err != nil {
+			s.logger.Info("DescribeSchedule on B failed", tag.Error(err))
+			return false
+		}
+		for _, action := range desc.GetInfo().GetRecentActions() {
+			if action.GetActualTime().AsTime().After(handedOver) {
+				started = action.GetStartWorkflowResult()
+				memo = desc.GetMemo()
+				return desc.GetInfo().GetActionCount() > before.GetInfo().GetActionCount()
+			}
+		}
+		return false
+	}, 30*time.Second, 500*time.Millisecond, "B's scheduler took no action after the handover")
+
+	customerMemo := memo.GetFields()["customer"]
+	s.NotNil(customerMemo, "B lost the schedule's memo")
+	s.Equal(codec.EncryptionEncoding, string(customerMemo.GetMetadata()["encoding"]), "The schedule's memo reached B unsealed")
+	s.NotContains(string(customerMemo.GetData()), "customer-secret")
+
+	history, err := clientB.GetWorkflowExecutionHistory(ctx, &workflowservice.GetWorkflowExecutionHistoryRequest{
+		Namespace: s.namespace,
+		Execution: started,
+	})
+	s.NoError(err, "Failed to read B's history of the scheduled workflow")
+	s.NotEmpty(history.GetHistory().GetEvents())
+	startedAttrs := history.GetHistory().GetEvents()[0].GetWorkflowExecutionStartedEventAttributes()
+	s.NotNil(startedAttrs, "First event of the scheduled workflow is not its start")
+	s.Len(startedAttrs.GetInput().GetPayloads(), 1)
+	got := startedAttrs.GetInput().GetPayloads()[0]
+	s.Equal(codec.EncryptionEncoding, string(got.GetMetadata()["encoding"]), "Scheduled workflow input reached B unsealed")
+	s.NotContains(string(got.GetData()), "customer-secret")
+
+	// The batch usually finishes on A before the handover, so this shows B can
+	// read its replicated state (memo, search attributes) rather than that B's
+	// batcher ran it. Spanning the handover would need a per-cluster
+	// worker.batcherRPS override: the request's rate is not applied.
+	s.Eventually(func() bool {
+		desc, err := clientB.DescribeBatchOperation(ctx, &workflowservice.DescribeBatchOperationRequest{
+			Namespace: s.namespace,
+			JobId:     jobID,
+		})
+		if err != nil {
+			s.logger.Info("DescribeBatchOperation on B failed", tag.Error(err))
+			return false
+		}
+		return desc.GetState() == enumspb.BATCH_OPERATION_STATE_COMPLETED && desc.GetCompleteOperationCount() == 1
+	}, 30*time.Second, 500*time.Millisecond, "Batch operation did not complete on B")
+
+	s.Eventually(func() bool {
+		_, err := clientB.DescribeWorkerDeployment(ctx, &workflowservice.DescribeWorkerDeploymentRequest{
+			Namespace:      s.namespace,
+			DeploymentName: deploymentName,
+		})
+		if err != nil {
+			s.logger.Info("DescribeWorkerDeployment on B failed", tag.Error(err))
+			return false
+		}
+		return true
+	}, 30*time.Second, 500*time.Millisecond, "B could not describe the worker deployment")
+}
+
+// TestSystemWorkflowsSurviveGracefulHandover hands the namespace over the way
+// the server's own NamespaceHandoverWorkflow does: replication state HANDOVER,
+// wait for B to catch up, make B active, back to NORMAL. While the namespace is
+// in HANDOVER, A's frontend refuses most calls about its workflows. Proxy A is
+// restarted with the scheduler's tasks still queued, so its classifier has to
+// look the scheduler run up during the handover. If that lookup is one A
+// refuses, replication stalls and the handover never completes.
+func (s *ReplicationTestSuite) TestSystemWorkflowsSurviveGracefulHandover() {
+	if s.configName != "Simple_SingleShard" {
+		s.T().Skip("System workflow handover does not depend on shard layout; one config covers it")
+	}
+	if raceDetector {
+		// The proxy restart makes B call SyncWorkflowState while A's stream
+		// converts tasks. In server v1.32.0, progressCacheImpl.Get hands out a
+		// ReplicationProgress that VersionedTransitionSent then reads unlocked,
+		// while Update changes it (service/history/replication
+		// progress_cache.go), which the race detector reports.
+		s.T().Skip("Temporal server data race in the replication progress cache (progress_cache.go Get vs Update) trips the race detector; run without -race")
+	}
+
+	ctx := context.Background()
+	clientA := s.clusterA.FrontendClient()
+	clientB := s.clusterB.FrontendClient()
+	suffix := common.GenerateRandomString(8)
+
+	scheduleID := "graceful-sched-" + suffix
+	_, err := clientA.CreateSchedule(ctx, &workflowservice.CreateScheduleRequest{
+		Namespace:  s.namespace,
+		ScheduleId: scheduleID,
+		Schedule: &schedulepb.Schedule{
+			Spec: &schedulepb.ScheduleSpec{
+				Interval: []*schedulepb.IntervalSpec{{Interval: durationpb.New(time.Second)}},
+			},
+			Action: &schedulepb.ScheduleAction{
+				Action: &schedulepb.ScheduleAction_StartWorkflow{StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
+					WorkflowId:   "graceful-sched-wf-" + suffix,
+					WorkflowType: &commonpb.WorkflowType{Name: "scheduled-workflow"},
+					TaskQueue:    &taskqueuepb.TaskQueue{Name: "tq-graceful-" + suffix, Kind: enumspb.TASK_QUEUE_KIND_NORMAL},
+				}},
+			},
+			Policies: &schedulepb.SchedulePolicies{OverlapPolicy: enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL},
+		},
+		Identity:  "test",
+		RequestId: common.GenerateRandomString(16),
+	})
+	s.NoError(err, "Failed to create schedule")
+	defer s.deleteSchedule(scheduleID)
+	s.waitForClusterSynced()
+
+	before, err := clientA.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+		Namespace:  s.namespace,
+		ScheduleId: scheduleID,
+	})
+	s.NoError(err, "Failed to describe schedule on A")
+
+	// With proxy A down, the scheduler keeps acting on A and its replication
+	// tasks queue up. The restarted proxy has never classified its run.
+	s.proxyA.Stop()
+	time.Sleep(3 * time.Second) //nolint:forbidigo
+
+	s.setReplicationState(ctx, enumspb.REPLICATION_STATE_HANDOVER)
+	defer s.setReplicationState(ctx, enumspb.REPLICATION_STATE_NORMAL)
+
+	s.restartProxyA()
+	s.waitHandoverReady()
+
+	_, err = clientA.UpdateNamespace(ctx, &workflowservice.UpdateNamespaceRequest{
+		Namespace:         s.namespace,
+		ReplicationConfig: &replicationpb.NamespaceReplicationConfig{ActiveClusterName: s.clusterB.ClusterName()},
+	})
+	s.NoError(err, "Failed to make B active")
+	s.setReplicationState(ctx, enumspb.REPLICATION_STATE_NORMAL)
+	handedOver := time.Now()
+
+	s.Eventually(func() bool {
+		desc, err := clientB.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+			Namespace:  s.namespace,
+			ScheduleId: scheduleID,
+		})
+		if err != nil {
+			s.logger.Info("DescribeSchedule on B failed", tag.Error(err))
+			return false
+		}
+		for _, action := range desc.GetInfo().GetRecentActions() {
+			if action.GetActualTime().AsTime().After(handedOver) {
+				return desc.GetInfo().GetActionCount() > before.GetInfo().GetActionCount()
+			}
+		}
+		return false
+	}, 30*time.Second, 500*time.Millisecond, "B's scheduler took no action after the graceful handover")
+}
+
+// setReplicationState sets the namespace's replication state on A, the
+// cluster it is updated through, and waits for both clusters' namespace caches
+// to see it.
+func (s *ReplicationTestSuite) setReplicationState(ctx context.Context, state enumspb.ReplicationState) {
+	_, err := s.clusterA.FrontendClient().UpdateNamespace(ctx, &workflowservice.UpdateNamespaceRequest{
+		Namespace:         s.namespace,
+		ReplicationConfig: &replicationpb.NamespaceReplicationConfig{State: state},
+	})
+	s.NoError(err, "Failed to set replication state %s", state)
+
+	s.Eventually(func() bool {
+		resp, err := s.clusterA.FrontendClient().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: s.namespace})
+		return err == nil && resp.GetReplicationConfig().GetState() == state
+	}, 10*time.Second, 200*time.Millisecond, "Replication state %s not set", state)
+	time.Sleep(2 * testcore.NamespaceCacheRefreshInterval) //nolint:forbidigo
+}
+
+// waitHandoverReady waits, like the server's WaitHandover activity, until B
+// has acked every replication task A had when the namespace entered handover.
+func (s *ReplicationTestSuite) waitHandoverReady() {
+	s.Eventually(func() bool {
+		resp, err := s.clusterA.HistoryClient().GetReplicationStatus(context.Background(), &historyservice.GetReplicationStatusRequest{
+			RemoteClusters: []string{s.clusterB.ClusterName()},
+		})
+		if err != nil || len(resp.GetShards()) == 0 {
+			return false
+		}
+		for _, shard := range resp.GetShards() {
+			handover, ok := shard.GetHandoverNamespaces()[s.namespace]
+			remote, hasRemote := shard.GetRemoteClusters()[s.clusterB.ClusterName()]
+			if !ok || !hasRemote || handover.GetHandoverReplicationTaskId() > remote.GetAckedTaskId() {
+				return false
+			}
+		}
+		return true
+	}, 60*time.Second, 500*time.Millisecond, "B did not catch up with A during the handover")
+}
+
+// restartProxyA starts a new proxy A in place of the stopped one, on the same
+// addresses, once its old listener has let go of the outbound address.
+func (s *ReplicationTestSuite) restartProxyA() {
+	s.Eventually(func() bool {
+		l, err := net.Listen("tcp", s.proxyAOutbound)
+		if err != nil {
+			return false
+		}
+		_ = l.Close()
+		return true
+	}, 10*time.Second, 100*time.Millisecond, "Proxy A's outbound address was not released")
+
+	s.proxyA = createProxy(s.logger, s.T(), "proxy-a", "", s.proxyAOutbound, s.muxAddress, s.clusterA, config.ConnTypeMuxClient, config.ShardCountConfig{}, "", "", 0, nil, nil, sealLeavingClusterA)
+}
+
+// deleteSchedule stops the schedule from starting workflows for the tests
+// that follow. It runs wherever the namespace is active by then.
+func (s *ReplicationTestSuite) deleteSchedule(scheduleID string) {
+	for _, c := range []*testcore.TestCluster{s.clusterB, s.clusterA} {
+		_, err := c.FrontendClient().DeleteSchedule(context.Background(), &workflowservice.DeleteScheduleRequest{
+			Namespace:  s.namespace,
+			ScheduleId: scheduleID,
+			Identity:   "test",
+		})
+		if err == nil {
+			return
+		}
+		s.logger.Warn("Failed to delete schedule", tag.NewStringTag("cluster", c.ClusterName()), tag.Error(err))
+	}
 }

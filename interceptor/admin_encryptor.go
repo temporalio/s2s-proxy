@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.temporal.io/api/common/v1"
+	computepb "go.temporal.io/api/compute/v1"
 	"go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/proxy"
 	"go.temporal.io/proxy/pkg/codec"
+	"go.temporal.io/server/common/primitives"
+	"go.temporal.io/server/common/worker_versioning"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -61,6 +65,15 @@ type (
 		// message could not be sealed or opened, with the full error, which the
 		// caller of a unary call only gets a generic status for. Optional.
 		VisitErrors VisitErrorObserver
+		// Runs says which runs are Temporal system runs. Their payloads cross
+		// readable in both directions, with the customer payloads nested inside
+		// them sealed or opened like any other. A run that cannot be classified
+		// fails the call or stream message carrying it. Nil treats every run as
+		// a customer run.
+		Runs RunClassifier
+		// RunObserver hears about system run payloads passed and runs that
+		// could not be classified. Optional.
+		RunObserver RunObserver
 	}
 
 	// VisitErrorObserver hears about an admin call that failed because this
@@ -81,6 +94,28 @@ type (
 	// falls back to the replication key's name.
 	NamespaceObserver interface {
 		UnresolvedNamespace(id string, err error)
+	}
+
+	// RunClassifier says whether a workflow run is a Temporal system run, whose
+	// payloads stay readable to the peer cluster's own server workers. sealing
+	// says which direction asks: a run's task queue carried in a message being
+	// opened came from the peer, so an answer decided from it must never decide
+	// what is sealed.
+	RunClassifier interface {
+		SystemRun(ctx context.Context, r RunRef, sealing bool) (bool, error)
+	}
+
+	// RunObserver hears about run classification. SystemPassed is a system run's
+	// payload left unsealed, RunNotFound a run the local cluster does not know
+	// (treated as not a system run), ClassifyFailed a run that could not be
+	// classified, and NestedOpenSkipped a system run's payload passed on
+	// unopened because the proxy could not see inside it, for reason. ns is
+	// the run's namespace ID.
+	RunObserver interface {
+		SystemPassed(ns string)
+		RunNotFound(ns string)
+		ClassifyFailed(ns string, err error)
+		NestedOpenSkipped(ns, reason string, err error)
 	}
 
 	// adminVisit is one direction's work over an admin message. A nil adminVisit
@@ -121,7 +156,9 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
 		var err error
-		if open, err = newAdminVisit(visitPayloads(enc, codec.Chain.Decode), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		restore := visitFailureOpts(restoreFailure)
+		openPayloads := systemRuns(visitPayloads(enc, codec.Chain.Decode), restore, true, false, cfg.Runs, cfg.RunObserver, openSystem(cfg.RunObserver))
+		if open, err = newAdminVisit(openPayloads, restore, true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -131,8 +168,9 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 				encode = visitFailureOpts(encodeFailure)
 			}
 
-			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(visitPayloads(enc, sealFn), encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			sealed := alreadySealed(cfg.AlreadySealedEncodings)
+			sealPayloads := systemRuns(visitPayloads(enc, sealUnlessSealed(sealed)), encode, false, true, cfg.Runs, cfg.RunObserver, sealSystem(sealed, cfg.RunObserver))
+			if seal, err = newAdminVisit(sealPayloads, encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}
@@ -173,21 +211,280 @@ func newAdminVisit(
 	return v, nil
 }
 
+// systemPayload does one direction's work on a payload of a system run. inner
+// is that direction's plain payload visit, for the payloads nested inside.
+type systemPayload func(vctx *proxy.VisitPayloadsContext, inner AdminVisitOptions, p *common.Payload) (*common.Payload, error)
+
+// systemRuns returns a copy of opts whose visitor classifies the run on the
+// context, once per call, and hands each payload of a system run to system
+// instead of the plain visitor. Payloads with no run on the context, and those
+// of customer runs, get the plain visitor, and so do a system run's memo
+// values under keys the server does not own on that run. With no runs, opts
+// comes back as it is.
+//
+// failures, nil when this direction does no failure work, and failuresAfter
+// are the direction's failure visit, which the customer failures nested in a
+// system run's payload get along with the plain payload visitor.
+//
+// sealing is passed on to runs, so it knows which direction is asking.
+//
+// A run that cannot be classified fails the visit and is reported to obs: it
+// is neither sealed nor passed on a guess, so the message fails and
+// replication retries it.
+func systemRuns(opts *proxy.VisitPayloadsOptions, failures *proxy.VisitFailuresOptions, failuresAfter, sealing bool, runs RunClassifier, obs RunObserver, system systemPayload) *proxy.VisitPayloadsOptions {
+	if opts == nil || runs == nil {
+		return opts
+	}
+
+	// The nested payloads get the plain visitor, never this one: they belong to
+	// the customer, whatever run carries them.
+	inner := AdminVisitOptions{PayloadOptions: opts, FailureOptions: failures, FailuresAfter: failuresAfter}
+	wrapped := *opts
+	wrapped.ContextHook = memoContextHook(opts.ContextHook)
+	wrapped.Visitor = func(vctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
+		run, ok := runFrom(vctx)
+		if !ok || len(ps) == 0 {
+			return opts.Visitor(vctx, ps)
+		}
+
+		isSystem, err := runs.SystemRun(vctx, run, sealing)
+		if err != nil {
+			if obs != nil {
+				obs.ClassifyFailed(run.NamespaceID, err)
+			}
+
+			return nil, fmt.Errorf("failed to classify run %q of workflow %q in namespace ID %q: %w", run.RunID, run.WorkflowID, run.NamespaceID, err)
+		}
+		if !isSystem {
+			return opts.Visitor(vctx, ps)
+		}
+
+		out := make([]*common.Payload, len(ps))
+		for i, p := range ps {
+			if customerMemo(vctx, p) {
+				out[i], err = visitOne(opts, vctx, p)
+			} else {
+				out[i], err = system(vctx, inner, p)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		return out, nil
+	}
+
+	return &wrapped
+}
+
+// Memo keys Temporal's own server writes on its system workflows and reads
+// back, so they stay readable, each only on the kind of run that writes it. In
+// server v1.32.0:
+//
+//   - ScheduleInfo: written by the scheduler (service/worker/scheduler
+//     workflow.go) and CreateSchedule (service/frontend workflow_handler.go),
+//     read by ListSchedules and DescribeSchedule.
+//   - batch_operation_*: written by StartBatchOperation and the batcher
+//     (service/worker/batcher workflow.go), read by DescribeBatchOperation and
+//     ListBatchOperations.
+//   - WorkerDeploymentMemo: written by the worker deployment workflow
+//     (service/worker/workerdeployment workflow.go), read by
+//     ListWorkerDeployments.
+const (
+	scheduleMemoKey   = "ScheduleInfo"
+	deploymentMemoKey = "WorkerDeploymentMemo"
+	// reservedWorkflowIDPrefix starts the ID of every system workflow the
+	// server names itself.
+	reservedWorkflowIDPrefix = "temporal-sys-"
+)
+
+var (
+	batchMemoKeys = map[string]bool{
+		"batch_operation_type":             true,
+		"batch_operation_reason":           true,
+		"batch_operation_stats":            true,
+		"batch_operation_visibility_query": true,
+		"batch_operation_executions":       true,
+	}
+	// deploymentWorkflowIDPrefix starts a worker deployment workflow's ID. It
+	// does not start a deployment version workflow's, whose prefix carries
+	// "-version" before the delimiter.
+	deploymentWorkflowIDPrefix = worker_versioning.WorkerDeploymentWorkflowIDPrefix + worker_versioning.WorkerDeploymentVersionDelimiter
+)
+
+// serverMemoKey reports whether key is a memo key the server writes on the
+// system run of workflow wf, the only kind of run it stays readable on. The
+// server names its scheduler and worker deployment workflows, under
+// reserved prefixes, so their keys are scoped by ID. A batch run's ID is the
+// caller's job ID, which nothing restricts, so batch keys are only told apart
+// by elimination: they stay readable on a system run whose ID has no reserved
+// prefix, which in v1.32.0 only a batch run can be. A batch whose job ID has
+// one has its batch keys sealed. Anything else, a run with no ID included, is
+// sealed.
+func serverMemoKey(wf, key string) bool {
+	switch {
+	case strings.HasPrefix(wf, primitives.ScheduleWorkflowIDPrefix):
+		return key == scheduleMemoKey
+	case strings.HasPrefix(wf, deploymentWorkflowIDPrefix):
+		return key == deploymentMemoKey
+	case wf == "" || strings.HasPrefix(wf, reservedWorkflowIDPrefix):
+		return false
+	default:
+		return batchMemoKeys[key]
+	}
+}
+
+// customerMemo reports whether p is a memo value of a key the server does not
+// own on the run on vctx. A schedule's memo, for one, is whatever the
+// customer gave it.
+func customerMemo(vctx *proxy.VisitPayloadsContext, p *common.Payload) bool {
+	key, ok := memoKeyOf(vctx, p)
+	if !ok {
+		return false
+	}
+	run, _ := runFrom(vctx)
+
+	return !serverMemoKey(run.WorkflowID, key)
+}
+
+// visitOne runs opts' visitor over p alone.
+func visitOne(opts *proxy.VisitPayloadsOptions, vctx *proxy.VisitPayloadsContext, p *common.Payload) (*common.Payload, error) {
+	out, err := opts.Visitor(vctx, []*common.Payload{p})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) != 1 {
+		return nil, fmt.Errorf("payload visitor returned %d payloads for a single payload, want 1", len(out))
+	}
+
+	return out[0], nil
+}
+
+// sealSystem leaves a system run's payload readable and seals the payloads
+// nested inside it, reporting each one passed to obs. A payload sealed already
+// is left alone, as the plain visitor would.
+func sealSystem(sealed func(*common.Payload) bool, obs RunObserver) systemPayload {
+	return func(vctx *proxy.VisitPayloadsContext, inner AdminVisitOptions, p *common.Payload) (*common.Payload, error) {
+		if sealed(p) {
+			return p, nil
+		}
+
+		out, err := visitNested(vctx, p, leaveServerRead(inner))
+		if err != nil {
+			return nil, err
+		}
+
+		if obs != nil {
+			run, _ := runFrom(vctx)
+			obs.SystemPassed(run.NamespaceID)
+		}
+
+		return out, nil
+	}
+}
+
+// leaveServerRead returns a copy of opts whose visitor leaves alone the
+// payloads nested in a system run that the server itself reads: a serverless
+// compute provider's and scaler's details, which the API says to encode with
+// the SDK's default converter so the server understands them (server v1.32.0
+// service/worker/workerdeployment compute_util.go). Only sealing needs it:
+// opening such a payload, sealed whole by an older proxy, is what the server
+// needs too.
+func leaveServerRead(opts AdminVisitOptions) AdminVisitOptions {
+	payloadOpts := *opts.PayloadOptions
+	visitor := payloadOpts.Visitor
+	payloadOpts.Visitor = func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+		if len(in) == 1 && serverReadDetails(vctx.Parent, in[0]) {
+			return in, nil
+		}
+
+		return visitor(vctx, in)
+	}
+	opts.PayloadOptions = &payloadOpts
+
+	return opts
+}
+
+// serverReadDetails reports whether p is the details field of parent, a
+// compute provider or scaler.
+func serverReadDetails(parent proto.Message, p *common.Payload) bool {
+	switch m := parent.(type) {
+	case *computepb.ComputeProvider:
+		return m.GetDetails() == p
+	case *computepb.ComputeScaler:
+		return m.GetDetails() == p
+	default:
+		return false
+	}
+}
+
+// openSystem opens the payloads nested inside a system run's payload. One
+// sealed whole, as it was before system runs were told apart, is opened first.
+// A payload the proxy cannot see inside, such as one of a message type newer
+// than its protos, is passed on as it is and reported to obs: opening keeps
+// nothing secret, so failing the message would only stall replication.
+func openSystem(obs RunObserver) systemPayload {
+	return func(vctx *proxy.VisitPayloadsContext, inner AdminVisitOptions, p *common.Payload) (*common.Payload, error) {
+		if isSealed(p) {
+			opened, err := inner.PayloadOptions.Visitor(vctx, []*common.Payload{p})
+			if err != nil {
+				return nil, err
+			}
+			if len(opened) != 1 {
+				return nil, fmt.Errorf("payload visitor returned %d payloads for a single payload, want 1", len(opened))
+			}
+			p = opened[0]
+		}
+
+		out, err := visitNested(vctx, p, inner)
+		var skipped *nestedDecodeError
+		if errors.As(err, &skipped) {
+			if obs != nil {
+				run, _ := runFrom(vctx)
+				obs.NestedOpenSkipped(run.NamespaceID, skipped.reason, err)
+			}
+
+			return p, nil
+		}
+
+		return out, err
+	}
+}
+
+// executionNamer is a request that names the workflow run it is about.
+type executionNamer interface {
+	GetExecution() *common.WorkflowExecution
+}
+
 // adminUnary seals or opens the request on its way out and the reply, or the
 // error's details, on the way back. A failed visit on the way out returns
 // before anything is sent.
 //
 // A request naming a namespace by ID scopes both visits to it, since replies
 // such as raw history carry payloads but no ID of their own. IDs deeper in
-// either message still take precedence for the parts they cover.
+// either message still take precedence for the parts they cover. A request
+// that names a namespace ID and a workflow and run scopes them to that run the
+// same way.
 //
 // A failed visit is reported to obs in full, then returned as its
 // [VisitError], so the caller gets the generic status.
 func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, request, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		var run RunRef
 		if named, ok := request.(interface{ GetNamespaceId() string }); ok {
 			if id := named.GetNamespaceId(); id != "" {
 				ctx = withNamespaceID(ctx, id)
+				run.NamespaceID = id
+			}
+		}
+
+		// A run needs its namespace ID. ImportWorkflowExecution names its
+		// execution but its namespace only by name, so it gets no run.
+		if executed, ok := request.(executionNamer); ok && run.NamespaceID != "" {
+			exec := executed.GetExecution()
+			if exec.GetWorkflowId() != "" && exec.GetRunId() != "" {
+				run.WorkflowID, run.RunID = exec.GetWorkflowId(), exec.GetRunId()
+				ctx = withRun(ctx, run)
 			}
 		}
 

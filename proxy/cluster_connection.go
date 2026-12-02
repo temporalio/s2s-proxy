@@ -282,6 +282,13 @@ func newClusterConnection(
 	return cc, nil
 }
 
+// runKindsCacheSize bounds how many runs' kinds a connection remembers.
+const runKindsCacheSize = 10000
+
+// newAdminEncryptor builds the admin encryptors. It is a variable so tests can
+// see the config newEncryptors assembles.
+var newAdminEncryptor = interceptor.NewAdminEncryptor
+
 // newEncryptors builds the encryptors for each side of a connection, a payload
 // and an admin encryptor apiece, or zero values when cfg names no keys. All of
 // them share one vault, which holds KEKs until lifetime ends.
@@ -338,10 +345,18 @@ func newEncryptors(
 	}
 	binding := vault.NewBindingMeter()
 
+	// Classifying runs needs names even when nothing is bound, so names always
+	// exists; the binder only gets it when binding is on. Runs are classified
+	// whether or not this side seals, because opening a system run's outer
+	// payload visits the customer payloads nested in it.
+	localClient := workflowservice.NewWorkflowServiceClient(local)
+	runNames := newNamespaceNames(localClient)
 	var names interceptor.NamespaceResolver
 	if cfg.NamespaceBinding != config.NamespaceBindingOff {
-		names = newNamespaceNames(workflowservice.NewWorkflowServiceClient(local))
+		names = runNames
 	}
+	runObserver := newRunObserver(logger)
+	runs := newRunKinds(runNames, adminservice.NewAdminServiceClient(local), runKindsCacheSize, runObserver)
 
 	side := func(reverse bool) (connEncryptors, error) {
 		ec := interceptor.EncryptorConfig{
@@ -359,11 +374,13 @@ func newEncryptors(
 			return connEncryptors{}, err
 		}
 
-		admin, err := interceptor.NewAdminEncryptor(interceptor.AdminEncryptorConfig{
+		admin, err := newAdminEncryptor(interceptor.AdminEncryptorConfig{
 			EncryptorConfig:      ec,
 			AllowOpaquePlaintext: cfg.AllowOpaquePlaintext,
 			Observer:             observer,
 			Namespaces:           names,
+			Runs:                 runs,
+			RunObserver:          runObserver,
 			StrictNamespaces:     cfg.NamespaceBinding == config.NamespaceBindingStrict,
 			NamespaceObserver:    newNamespaceObserver(logger),
 			VisitErrors:          newVisitErrorObserver(logger),

@@ -8,10 +8,12 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -19,6 +21,7 @@ import (
 	historypb "go.temporal.io/api/history/v1"
 	namespacepb "go.temporal.io/api/namespace/v1"
 	"go.temporal.io/api/operatorservice/v1"
+	taskqueuepb "go.temporal.io/api/taskqueue/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/proxy/pkg/codec"
 	"go.temporal.io/server/api/adminservice/v1"
@@ -647,6 +650,39 @@ type recordingAdminService struct {
 	mu         sync.Mutex
 	next       *adminservice.StreamWorkflowReplicationMessagesResponse
 	lastImport *adminservice.ImportWorkflowExecutionRequest
+	// describedNamespaces are the namespace IDs whose runs' histories were read.
+	describedNamespaces []string
+}
+
+// GetWorkflowExecutionRawHistoryV2 says every run started on an ordinary task
+// queue, so the proxy's run classification finds a customer run and seals as
+// before.
+func (s *recordingAdminService) GetWorkflowExecutionRawHistoryV2(_ context.Context, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+	s.mu.Lock()
+	s.describedNamespaces = append(s.describedNamespaces, req.GetNamespaceId())
+	s.mu.Unlock()
+
+	blob, err := serialization.NewSerializer().SerializeEvents([]*historypb.HistoryEvent{{
+		EventId:   1,
+		EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+		Attributes: &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+			WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
+				TaskQueue: &taskqueuepb.TaskQueue{Name: "customer-tq"},
+			},
+		},
+	}})
+	if err != nil {
+		return nil, err
+	}
+
+	return &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*commonpb.DataBlob{blob}}, nil
+}
+
+func (s *recordingAdminService) described() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.describedNamespaces)
 }
 
 func (s *recordingAdminService) ImportWorkflowExecution(_ context.Context, req *adminservice.ImportWorkflowExecutionRequest) (*adminservice.ImportWorkflowExecutionResponse, error) {
@@ -878,6 +914,43 @@ func TestNewEncryptorsAreNilWithoutKeys(t *testing.T) {
 	require.Equal(t, connEncryptors{}, inbound)
 }
 
+func TestEncryptorsClassifyRunsWhenKeysConfigured(t *testing.T) {
+	// Not parallel: swaps the package-level admin encryptor constructor.
+	for _, tt := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"enabled, binding off", true},
+		{"disabled, binding off", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []interceptor.AdminEncryptorConfig
+			orig := newAdminEncryptor
+			newAdminEncryptor = func(c interceptor.AdminEncryptorConfig) (*interceptor.AdminEncryptor, error) {
+				got = append(got, c)
+				return orig(c)
+			}
+			t.Cleanup(func() { newAdminEncryptor = orig })
+
+			cfg := config.EncryptionConfig{
+				Enabled:          tt.enabled,
+				Default:          &config.KeyPolicy{URI: testEncryptionKeyURI, Duration: time.Hour},
+				NamespaceBinding: config.NamespaceBindingOff,
+			}
+			_, _, err := newEncryptors(t.Context(), cfg, nil, nil, nil, log.NewTestLogger())
+			require.NoError(t, err)
+
+			require.Len(t, got, 2)
+			for _, c := range got {
+				require.NotNil(t, c.Runs)
+				require.NotNil(t, c.RunObserver)
+				require.Nil(t, c.Namespaces, "binding is off, so the binder gets no names")
+			}
+			require.Same(t, got[0].Runs, got[1].Runs, "both sides share one classifier")
+		})
+	}
+}
+
 // recvReplication opens a replication stream through address, as a history
 // service would, and returns the first response or error.
 func recvReplication(t *testing.T, address string) (*adminservice.StreamWorkflowReplicationMessagesResponse, error) {
@@ -913,6 +986,12 @@ const testNamespaceID = "ns-id"
 
 // activityReplicationTaskIn is activityReplicationTask for the namespace with
 // ID id.
+// classifyFailures is how many times a run in namespace ID id has failed
+// classification so far, in any test.
+func classifyFailures(id string) float64 {
+	return testutil.ToFloat64(metrics.EncryptionRunClassifyFailures.WithLabelValues(id))
+}
+
 func activityReplicationTaskIn(id string, details ...*commonpb.Payload) *replicationspb.ReplicationTask {
 	task := activityReplicationTask(details...)
 	task.GetSyncActivityTaskAttributes().NamespaceId = id
@@ -923,7 +1002,12 @@ func activityReplicationTask(details ...*commonpb.Payload) *replicationspb.Repli
 	return &replicationspb.ReplicationTask{
 		Attributes: &replicationspb.ReplicationTask_SyncActivityTaskAttributes{
 			SyncActivityTaskAttributes: &replicationspb.SyncActivityTaskAttributes{
-				Details: &commonpb.Payloads{Payloads: details},
+				// Real tasks always name their run, and the proxy looks the run up
+				// to tell system runs from customer runs.
+				NamespaceId: testNamespaceID,
+				WorkflowId:  "workflow",
+				RunId:       "run",
+				Details:     &commonpb.Payloads{Payloads: details},
 			},
 		},
 	}
@@ -1013,7 +1097,9 @@ func TestClusterConnectionEncryptsFailures(t *testing.T) {
 	failedTask := func(f *failurepb.Failure) *replicationspb.ReplicationTask {
 		return &replicationspb.ReplicationTask{
 			Attributes: &replicationspb.ReplicationTask_SyncActivityTaskAttributes{
-				SyncActivityTaskAttributes: &replicationspb.SyncActivityTaskAttributes{LastFailure: f},
+				SyncActivityTaskAttributes: &replicationspb.SyncActivityTaskAttributes{
+					NamespaceId: testNamespaceID, WorkflowId: "workflow", RunId: "run", LastFailure: f,
+				},
 			},
 		}
 	}
@@ -1091,6 +1177,7 @@ func TestClusterConnectionBindsToThePeerNamespace(t *testing.T) {
 		resp, err := recvReplication(t, c.inbound)
 		require.NoError(t, err)
 		require.Equal(t, "peer-ns", string(activityDetail(t, resp).GetMetadata()[codec.MetadataEncryptionNamespace]))
+		require.Equal(t, []string{testNamespaceID}, c.localAdmin.described(), "runs are looked up by namespace ID")
 	})
 
 	t.Run("admin requests naming a namespace are bound to the peer's name", func(t *testing.T) {
@@ -1121,6 +1208,7 @@ func TestClusterConnectionBindsToThePeerNamespace(t *testing.T) {
 	})
 
 	t.Run("strict fails replication whose namespace does not resolve", func(t *testing.T) {
+		before := classifyFailures("unknown-id")
 		c := startEncryptingConnection(t, true, translated(config.NamespaceBindingStrict))
 		c.localAdmin.setNext(replicationOf(activityReplicationTaskIn("unknown-id", plainPayload(`"heartbeat"`))))
 
@@ -1132,9 +1220,11 @@ func TestClusterConnectionBindsToThePeerNamespace(t *testing.T) {
 		require.Equal(t, codes.Internal, st.Code(), "got %v", err)
 		require.Contains(t, st.Message(), "could not seal or open a replication message")
 		require.NotContains(t, st.Message(), "unknown-id")
+		require.Equal(t, before, classifyFailures("unknown-id"), "binding failed the message, not run classification")
 	})
 
 	t.Run("strict fails a unary call whose namespace does not resolve, saying only that", func(t *testing.T) {
+		before := classifyFailures("unknown-id")
 		c := startEncryptingConnection(t, true, translated(config.NamespaceBindingStrict))
 		c.localAdmin.setNext(replicationOf(activityReplicationTaskIn("unknown-id", plainPayload(`"dlq"`))))
 
@@ -1148,6 +1238,19 @@ func TestClusterConnectionBindsToThePeerNamespace(t *testing.T) {
 		require.Equal(t, codes.Internal, st.Code(), "got %v", err)
 		require.Contains(t, st.Message(), "could not seal or open a replication message")
 		require.NotContains(t, st.Message(), "unknown-id")
+		require.Equal(t, before, classifyFailures("unknown-id"), "binding failed the call, not run classification")
+	})
+
+	t.Run("permissive seals replication whose namespace does not resolve under the replication key's name", func(t *testing.T) {
+		c := startEncryptingConnection(t, true, translated(config.NamespaceBindingPermissive))
+		c.localAdmin.setNext(replicationOf(activityReplicationTaskIn("unknown-id", plainPayload(`"heartbeat"`))))
+
+		resp, err := recvReplication(t, c.inbound)
+		require.NoError(t, err)
+		got := activityDetail(t, resp)
+		require.Equal(t, codec.EncryptionEncoding, encodingOf(got))
+		require.Equal(t, config.ReplicationKeyNamespace, string(got.GetMetadata()[codec.MetadataEncryptionNamespace]))
+		require.Empty(t, c.localAdmin.described())
 	})
 
 	t.Run("an untranslated namespace is labeled with its own name", func(t *testing.T) {

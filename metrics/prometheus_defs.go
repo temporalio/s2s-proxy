@@ -87,6 +87,10 @@ var (
 	EncryptionOpaquePassed         = DefaultCounterVec("enc_opaque_passthrough_total", "Total opaque fields sent to the peer unsealed because allowOpaquePlaintext is set, labeled by kind", "kind")
 	EncryptionOpaqueRejected       = DefaultCounterVec("enc_opaque_rejected_total", "Total admin messages refused because they carried opaque data that cannot be sealed, labeled by kind", "kind")
 	EncryptionAdminVisitFailures   = DefaultCounterVec("enc_admin_visit_failures_total", "Total admin calls and streams failed because a message could not be sealed or opened, whatever the cause, labeled by method", "method")
+	EncryptionSystemPassed         = DefaultCounterVec("enc_system_payloads_passthrough_total", "Total payloads of Temporal system workflow runs sent to the peer unsealed, labeled by namespace ID", "namespace_id")
+	EncryptionRunNotFound          = DefaultCounterVec("enc_run_not_found_total", "Total workflow runs the local cluster did not know when classifying them, sealed as non-system runs, labeled by namespace ID", "namespace_id")
+	EncryptionRunClassifyFailures  = DefaultCounterVec("enc_run_classify_failures_total", "Total workflow runs that could not be classified as system or not, failing their message, labeled by namespace ID", "namespace_id")
+	EncryptionNestedOpenSkipped    = DefaultCounterVec("enc_nested_open_skipped_total", "Total payloads of Temporal system workflow runs passed to the local cluster without opening what is nested inside, because the proxy could not decode them, labeled by reason", "reason")
 
 	// Translation interceptor
 
@@ -176,6 +180,10 @@ func init() {
 		EncryptionOpaquePassed,
 		EncryptionOpaqueRejected,
 		EncryptionAdminVisitFailures,
+		EncryptionSystemPassed,
+		EncryptionRunNotFound,
+		EncryptionRunClassifyFailures,
+		EncryptionNestedOpenSkipped,
 	)
 
 	prometheus.MustRegister(TranslationCount)

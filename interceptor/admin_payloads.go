@@ -1,6 +1,7 @@
 package interceptor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -75,6 +76,93 @@ func namespaceIDFrom(ctx context.Context) (string, bool) {
 	return id, ok
 }
 
+// RunRef names the workflow run the part of an admin message being visited
+// belongs to.
+type RunRef struct {
+	NamespaceID string
+	WorkflowID  string
+	RunID       string
+	// TaskQueue is set by parts that carry the run's execution info, and by
+	// the parts nested in them.
+	TaskQueue string
+}
+
+// runKey is where the generated visitor leaves the RunRef of the part of an
+// admin message being visited.
+type runKey struct{}
+
+// withRun returns ctx carrying r, the run the part of an admin message about to
+// be visited belongs to. Like withNamespaceID, the generated visitor calls this
+// for each part that names a run, and the payloads below it see that part's
+// run. A new run from continue-as-new is visited under its parent's run, since
+// it names no workflow of its own.
+//
+// Parts nest: a task can hold a mutation of its run's state, and a partial
+// mutation can leave its own IDs empty. So an empty NamespaceID, WorkflowID,
+// RunID, or TaskQueue in r is taken from the run already on ctx, while
+// non-empty ones win.
+func withRun(ctx context.Context, r RunRef) context.Context {
+	if outer, ok := runFrom(ctx); ok {
+		r.NamespaceID = cmp.Or(r.NamespaceID, outer.NamespaceID)
+		r.WorkflowID = cmp.Or(r.WorkflowID, outer.WorkflowID)
+		r.RunID = cmp.Or(r.RunID, outer.RunID)
+		r.TaskQueue = cmp.Or(r.TaskQueue, outer.TaskQueue)
+	}
+	return context.WithValue(ctx, runKey{}, r)
+}
+
+// runFrom returns the run withRun put on ctx, and whether there was one.
+func runFrom(ctx context.Context) (RunRef, bool) {
+	r, ok := ctx.Value(runKey{}).(RunRef)
+	return r, ok
+}
+
+// memoKeysKey is where the key of each memo value about to be visited is
+// left, by payload.
+type memoKeysKey struct{}
+
+// withMemo returns ctx carrying the key of each value of memo, the memo about
+// to be visited, so a visitor can tell which key a payload is under. The
+// generated visitor calls it for server-internal messages holding a memo as a
+// map, and memoContextHook for public Memo messages. The keys are copied
+// first: visiting writes payloads back into the map, concurrently for public
+// messages, so the map itself cannot be read while it is visited.
+func withMemo(ctx context.Context, memo map[string]*common.Payload) context.Context {
+	if len(memo) == 0 {
+		return ctx
+	}
+
+	keys := make(map[*common.Payload]string, len(memo))
+	for k, v := range memo {
+		keys[v] = k
+	}
+
+	return context.WithValue(ctx, memoKeysKey{}, keys)
+}
+
+// memoKeyOf returns the memo key p was found under by withMemo, and whether p
+// is a memo value at all.
+func memoKeyOf(ctx context.Context, p *common.Payload) (string, bool) {
+	keys, _ := ctx.Value(memoKeysKey{}).(map[*common.Payload]string)
+	key, ok := keys[p]
+	return key, ok
+}
+
+// memoContextHook is a proxy.VisitPayloadsOptions ContextHook that calls
+// withMemo on entering a Memo, and next, when set, on every message.
+func memoContextHook(next func(context.Context, proto.Message) (context.Context, error)) func(context.Context, proto.Message) (context.Context, error) {
+	return func(ctx context.Context, m proto.Message) (context.Context, error) {
+		if memo, ok := m.(*common.Memo); ok {
+			ctx = withMemo(ctx, memo.GetFields())
+		}
+		if next == nil {
+			return ctx, nil
+		}
+
+		return next(ctx, m)
+	}
+}
+
 // visitPayloadInPlace runs the payload visitor over p, a payload held directly by
 // a server-internal message, and copies the result over p. Copying rather than
 // swapping the pointer means the generated code needs no setters, and it works
@@ -143,26 +231,30 @@ func visitPublic(ctx context.Context, opts AdminVisitOptions, m proto.Message) e
 // plaintext in the blob. A blob that cannot be decoded is an error rather than
 // something to pass along unread.
 func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.DataBlob) error {
+	return visitEvents(ctx, opts, blob, false)
+}
+
+// visitRunHistoryBlob is visitEventBlob for a blob of the history of the run
+// on ctx. When the blob starts with the run's started event, the payloads in
+// it see the run's task queue, so classifying the run needs no lookup. The
+// queue can be trusted: a user cannot start a run on one of the server's
+// reserved per-namespace queues.
+func visitRunHistoryBlob(ctx context.Context, opts AdminVisitOptions, blob *common.DataBlob) error {
+	return visitEvents(ctx, opts, blob, true)
+}
+
+func visitEvents(ctx context.Context, opts AdminVisitOptions, blob *common.DataBlob, runHistory bool) error {
 	if blob == nil || len(blob.GetData()) == 0 {
 		return nil
 	}
 
-	events, err := serializer.DeserializeEvents(blob)
+	events, err := DeserializeEvents(blob)
 	if err != nil {
-		if !s2scommon.IsInvalidUTF8Error(err) {
-			return fmt.Errorf("failed to deserialize history events: %w", err)
-		}
-		repaired, changed, rerr := tryRepairInvalidUTF8InBlob(blob)
-		if rerr != nil {
-			return fmt.Errorf("failed to repair invalid utf-8 in history events: %w", rerr)
-		}
-		// The repair only sees fields the 1.22 protos know about. When it finds
-		// nothing to fix it returns no events, and carrying on would write an
-		// empty blob over the original.
-		if !changed || repaired == nil {
-			return fmt.Errorf("failed to deserialize history events: %w", err)
-		}
-		events = repaired
+		return err
+	}
+
+	if runHistory {
+		ctx = withStartedTaskQueue(ctx, events)
 	}
 
 	if err := visitPublic(ctx, opts, &history.History{Events: events}); err != nil {
@@ -177,6 +269,48 @@ func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.Da
 	blob.EncodingType = out.GetEncodingType()
 	blob.Data = out.GetData()
 	return nil
+}
+
+// DeserializeEvents decodes a blob of serialized history events, repairing
+// the invalid UTF-8 old servers could write, which the current protos refuse.
+func DeserializeEvents(blob *common.DataBlob) ([]*history.HistoryEvent, error) {
+	events, err := serializer.DeserializeEvents(blob)
+	if err == nil {
+		return events, nil
+	}
+	if !s2scommon.IsInvalidUTF8Error(err) {
+		return nil, fmt.Errorf("failed to deserialize history events: %w", err)
+	}
+
+	repaired, changed, rerr := tryRepairInvalidUTF8InBlob(blob)
+	if rerr != nil {
+		return nil, fmt.Errorf("failed to repair invalid utf-8 in history events: %w", rerr)
+	}
+	// The repair only sees fields the 1.22 protos know about. When it finds
+	// nothing to fix it returns no events, and carrying on would write an
+	// empty blob over the original.
+	if !changed || repaired == nil {
+		return nil, fmt.Errorf("failed to deserialize history events: %w", err)
+	}
+
+	return repaired, nil
+}
+
+// withStartedTaskQueue returns ctx with the task queue of the run on it set
+// from events, when they start with the run's started event. A queue alone
+// names no run, so without a run on ctx, ctx is returned as it is.
+func withStartedTaskQueue(ctx context.Context, events []*history.HistoryEvent) context.Context {
+	r, ok := runFrom(ctx)
+	if !ok || r.WorkflowID == "" || r.RunID == "" || len(events) == 0 {
+		return ctx
+	}
+
+	tq := events[0].GetWorkflowExecutionStartedEventAttributes().GetTaskQueue().GetName()
+	if tq == "" {
+		return ctx
+	}
+
+	return withRun(ctx, RunRef{TaskQueue: tq})
 }
 
 // taskInfoByCategory returns an empty message of the type a serialized history

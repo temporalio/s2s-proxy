@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/history/v1"
 	"go.temporal.io/api/proxy"
+	"go.temporal.io/api/taskqueue/v1"
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
@@ -376,4 +377,254 @@ func TestVisitAdminPayloadsScopesMutationsToTheirNamespace(t *testing.T) {
 
 	require.NoError(t, VisitAdminPayloads(context.Background(), msg, opts))
 	require.Equal(t, map[string]string{"a": "ns-a"}, seen)
+}
+
+// One stream message carries tasks from many runs, so each payload has to be
+// visited with the run of the task holding it. A continue-as-new run's events
+// ride along in its parent's task and are visited under the parent's run.
+func TestVisitAdminPayloadsCarriesRun(t *testing.T) {
+	blob := func(data string) *common.DataBlob {
+		b, err := serializer.SerializeEvents([]*history.HistoryEvent{{
+			EventId:   1,
+			EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+			Attributes: &history.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+				WorkflowExecutionStartedEventAttributes: &history.WorkflowExecutionStartedEventAttributes{
+					Input: &common.Payloads{Payloads: []*common.Payload{{Data: []byte(data)}}},
+				},
+			},
+		}})
+		require.NoError(t, err)
+		return b
+	}
+	task := func(ns, wf, run, prefix string) *replication.ReplicationTask {
+		return &replication.ReplicationTask{Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+			HistoryTaskAttributes: &replication.HistoryTaskAttributes{
+				NamespaceId:  ns,
+				WorkflowId:   wf,
+				RunId:        run,
+				Events:       blob(prefix),
+				NewRunEvents: blob(prefix + "-new"),
+			},
+		}}
+	}
+	msg := &adminservice.StreamWorkflowReplicationMessagesResponse{
+		Attributes: &adminservice.StreamWorkflowReplicationMessagesResponse_Messages{
+			Messages: &replication.WorkflowReplicationMessages{
+				ReplicationTasks: []*replication.ReplicationTask{
+					task("ns-a", "wf-a", "run-a", "a"),
+					task("ns-b", "wf-b", "run-b", "b"),
+				},
+			},
+		},
+	}
+
+	seen := map[string]RunRef{}
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				for _, p := range in {
+					r, ok := runFrom(vctx)
+					require.True(t, ok, "payload %q visited without a run", p.GetData())
+					seen[string(p.GetData())] = r
+				}
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+
+	require.NoError(t, VisitAdminPayloads(context.Background(), msg, opts))
+	runA := RunRef{NamespaceID: "ns-a", WorkflowID: "wf-a", RunID: "run-a"}
+	runB := RunRef{NamespaceID: "ns-b", WorkflowID: "wf-b", RunID: "run-b"}
+	require.Equal(t, map[string]RunRef{"a": runA, "a-new": runA, "b": runB, "b-new": runB}, seen)
+}
+
+// A mutation nested in a task names its run through execution_info and
+// execution_state, which a partial mutation can leave empty. Empty inner IDs
+// must not erase the task's run.
+func TestVisitAdminPayloadsInnerRunInheritsEmptyFields(t *testing.T) {
+	msg := &adminservice.StreamWorkflowReplicationMessagesResponse{
+		Attributes: &adminservice.StreamWorkflowReplicationMessagesResponse_Messages{
+			Messages: &replication.WorkflowReplicationMessages{
+				ReplicationTasks: []*replication.ReplicationTask{
+					{Attributes: &replication.ReplicationTask_SyncVersionedTransitionTaskAttributes{
+						SyncVersionedTransitionTaskAttributes: &replication.SyncVersionedTransitionTaskAttributes{
+							NamespaceId: "ns-a",
+							WorkflowId:  "wf-a",
+							RunId:       "run-a",
+							VersionedTransitionArtifact: &replication.VersionedTransitionArtifact{
+								StateAttributes: &replication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes{
+									SyncWorkflowStateMutationAttributes: &replication.SyncWorkflowStateMutationAttributes{
+										StateMutation: &persistence.WorkflowMutableStateMutation{
+											ExecutionInfo: &persistence.WorkflowExecutionInfo{},
+											UpdatedActivityInfos: map[int64]*persistence.ActivityInfo{1: {
+												LastHeartbeatDetails: &common.Payloads{Payloads: []*common.Payload{{Data: []byte("a")}}},
+											}},
+										},
+									},
+								},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	seen := map[string]RunRef{}
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				for _, p := range in {
+					r, ok := runFrom(vctx)
+					require.True(t, ok, "payload %q visited without a run", p.GetData())
+					seen[string(p.GetData())] = r
+				}
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+
+	require.NoError(t, VisitAdminPayloads(context.Background(), msg, opts))
+	require.Equal(t, map[string]RunRef{"a": {NamespaceID: "ns-a", WorkflowID: "wf-a", RunID: "run-a"}}, seen)
+}
+
+// A workflow's mutable state names its task queue in execution_info, and the
+// payloads under it see that queue along with the run.
+func TestVisitAdminPayloadsScopesTaskQueue(t *testing.T) {
+	msg := &adminservice.StreamWorkflowReplicationMessagesResponse{
+		Attributes: &adminservice.StreamWorkflowReplicationMessagesResponse_Messages{
+			Messages: &replication.WorkflowReplicationMessages{
+				ReplicationTasks: []*replication.ReplicationTask{
+					{Attributes: &replication.ReplicationTask_SyncWorkflowStateTaskAttributes{
+						SyncWorkflowStateTaskAttributes: &replication.SyncWorkflowStateTaskAttributes{
+							WorkflowState: &persistence.WorkflowMutableState{
+								ExecutionInfo:  &persistence.WorkflowExecutionInfo{NamespaceId: "ns-a", WorkflowId: "wf-a", TaskQueue: "tq-a"},
+								ExecutionState: &persistence.WorkflowExecutionState{RunId: "run-a"},
+								ActivityInfos: map[int64]*persistence.ActivityInfo{1: {
+									LastHeartbeatDetails: &common.Payloads{Payloads: []*common.Payload{{Data: []byte("a")}}},
+								}},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	seen := map[string]RunRef{}
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				for _, p := range in {
+					r, ok := runFrom(vctx)
+					require.True(t, ok, "payload %q visited without a run", p.GetData())
+					seen[string(p.GetData())] = r
+				}
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+
+	require.NoError(t, VisitAdminPayloads(context.Background(), msg, opts))
+	require.Equal(t, map[string]RunRef{"a": {NamespaceID: "ns-a", WorkflowID: "wf-a", RunID: "run-a", TaskQueue: "tq-a"}}, seen)
+}
+
+// eventsOn serializes a batch whose first event is the start of a run on task
+// queue tq, holding payload data, or a workflow task scheduled event when tq
+// is empty.
+func eventsOn(t *testing.T, tq, data string) *common.DataBlob {
+	t.Helper()
+	input := &common.Payloads{Payloads: []*common.Payload{{Data: []byte(data)}}}
+	event := &history.HistoryEvent{
+		EventId:   1,
+		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+		Attributes: &history.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+			WorkflowExecutionStartedEventAttributes: &history.WorkflowExecutionStartedEventAttributes{
+				TaskQueue: &taskqueue.TaskQueue{Name: tq},
+				Input:     input,
+			},
+		},
+	}
+	if tq == "" {
+		event = &history.HistoryEvent{
+			EventId:   5,
+			EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED,
+			Attributes: &history.HistoryEvent_WorkflowExecutionSignaledEventAttributes{
+				WorkflowExecutionSignaledEventAttributes: &history.WorkflowExecutionSignaledEventAttributes{Input: input},
+			},
+		}
+	}
+	b, err := serializer.SerializeEvents([]*history.HistoryEvent{event})
+	require.NoError(t, err)
+	return b
+}
+
+// A blob of a run's own history that starts with its started event names the
+// run's task queue, so the payloads in it see the queue and classifying the
+// run needs no lookup. A new run's events from continue-as-new belong to the
+// parent's scope and must not lend the parent their queue, and later batches
+// carry none.
+func TestVisitAdminPayloadsTakesTaskQueueFromStartedEvent(t *testing.T) {
+	msg := &adminservice.StreamWorkflowReplicationMessagesResponse{
+		Attributes: &adminservice.StreamWorkflowReplicationMessagesResponse_Messages{
+			Messages: &replication.WorkflowReplicationMessages{
+				ReplicationTasks: []*replication.ReplicationTask{
+					{Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+						HistoryTaskAttributes: &replication.HistoryTaskAttributes{
+							NamespaceId:   "ns-a",
+							WorkflowId:    "wf-a",
+							RunId:         "run-a",
+							Events:        eventsOn(t, "tq-a", "start"),
+							EventsBatches: []*common.DataBlob{eventsOn(t, "", "later")},
+							NewRunEvents:  eventsOn(t, "tq-new", "new"),
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	seen := map[string]RunRef{}
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				for _, p := range in {
+					r, ok := runFrom(vctx)
+					require.True(t, ok, "payload %q visited without a run", p.GetData())
+					seen[string(p.GetData())] = r
+				}
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+
+	require.NoError(t, VisitAdminPayloads(context.Background(), msg, opts))
+	run := RunRef{NamespaceID: "ns-a", WorkflowID: "wf-a", RunID: "run-a"}
+	started := run
+	started.TaskQueue = "tq-a"
+	require.Equal(t, map[string]RunRef{"start": started, "later": run, "new": run}, seen)
+}
+
+// Without a run to attach it to, a started event's task queue is not put on
+// the context: a queue alone names no run.
+func TestVisitRunHistoryBlobWithoutRun(t *testing.T) {
+	var ref *RunRef
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				if r, ok := runFrom(vctx); ok {
+					ref = &r
+				}
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+
+	require.NoError(t, visitRunHistoryBlob(context.Background(), opts, eventsOn(t, "temporal-sys-per-ns-tq", "start")))
+	require.Nil(t, ref)
 }

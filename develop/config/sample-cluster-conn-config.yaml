@@ -174,6 +174,25 @@ profiling:
 #       # decodes it. By default an admin call or replication stream carrying
 #       # it fails. Set this to send it to the peer unsealed instead.
 #       allowOpaquePlaintext: false
+#       # Payloads of the server's own system workflows (schedules, batch
+#       # operations, worker deployments), the runs on its reserved per-namespace
+#       # task queues and in temporal-system, also cross unsealed so the peer's
+#       # server can run them after a handover. Customer payloads nested inside
+#       # them stay sealed, as do nested customer failures when failures is
+#       # set, and their memos except for the keys the server reads itself.
+#       # Serverless compute provider and scaler details, which the server
+#       # reads too, stay readable.
+#       # Finding those runs takes the admin service's
+#       # GetWorkflowExecutionRawHistoryV2 (which still answers during a
+#       # handover) and DescribeNamespace on the local cluster, sent with the
+#       # credentials the proxy forwards to it, as for namespace resolution, so
+#       # those must allow both whenever keys are configured. CHASM (V2)
+#       # schedules are not supported yet. Older proxies cannot open the nested
+#       # payloads, so once system runs have replicated, don't roll the
+#       # receiving proxy back below this version. Build the proxy with server
+#       # protos at least as new as the servers on both sides: system payloads
+#       # with fields or types it does not know fail to seal and are passed on
+#       # unopened.
 #       # Encodings your own codec has already encrypted, passed through rather
 #       # than sealed again. List only encodings that encrypt; a compression
 #       # codec's would reach the peer readable.
