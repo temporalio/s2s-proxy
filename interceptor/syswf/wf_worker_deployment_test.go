@@ -20,7 +20,7 @@ func deploymentPayload(t *testing.T, name string) *common.Payload {
 	require.NoError(t, err)
 
 	return &common.Payload{
-		Metadata: map[string][]byte{metadataEncoding: []byte(encodingJSON), metadataMessageType: []byte(name)},
+		Metadata: map[string][]byte{metadataEncoding: []byte("json/protobuf"), metadataMessageType: []byte(name)},
 		Data:     data,
 	}
 }
@@ -70,7 +70,7 @@ func TestDeploymentMessagesAreTheServers(t *testing.T) {
 	require.ElementsMatch(t, registered, deploymentMessageNames)
 
 	for _, name := range deploymentMessageNames {
-		_, ok := deploymentMessages(name)
+		_, ok := deploymentMessages[name]
 		require.True(t, ok, name)
 	}
 }

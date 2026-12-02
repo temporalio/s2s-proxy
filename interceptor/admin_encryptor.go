@@ -501,7 +501,7 @@ func systemWorkflowPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs Sys
 				Visit:   func(m *common.Payloads) error { return markVisitError(proxy.VisitPayloads(ctx, m, *opts)) },
 			})
 			if err != nil {
-				return nil, markVisitError(err)
+				return nil, markVisitError(fmt.Errorf("%s payload: %w", policy.Name(), err))
 			}
 		}
 

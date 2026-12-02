@@ -26,7 +26,7 @@ func (scheduler) Match(info ExecutionInfo) bool {
 
 // schedulerMessages is every message type a scheduler payload may hold, by the
 // name its payload carries.
-var schedulerMessageTable = map[string]message{
+var schedulerMessages = messages{
 	"temporal.server.api.schedule.v1.StartScheduleArgs": {
 		new: func() proto.Message { return &schedspb.StartScheduleArgs{} },
 		userData: func(m proto.Message) []*common.Payloads {
@@ -59,11 +59,9 @@ var schedulerMessageTable = map[string]message{
 	"temporal.api.schedule.v1.SchedulePatch":                   {new: func() proto.Message { return &schedulepb.SchedulePatch{} }},
 }
 
-var schedulerMessages = messageTable(schedulerMessageTable)
-
 // actionData returns the user data of the workflow a schedule starts.
 func actionData(s *schedulepb.Schedule) []*common.Payloads {
 	return []*common.Payloads{s.GetAction().GetStartWorkflow().GetInput()}
 }
 
-func (scheduler) Payload(p Payload) error { return schedulerMessages.payload("scheduler", p) }
+func (scheduler) Payload(p Payload) error { return schedulerMessages.payload(p) }

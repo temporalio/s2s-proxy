@@ -13,11 +13,14 @@ import (
 const (
 	metadataEncoding    = "encoding"
 	metadataMessageType = "messageType"
-	encodingJSON        = "json/protobuf"
-	encodingBinary      = "binary/protobuf"
 )
 
 type (
+	// messages is every message type a policy knows its workflow's payloads to
+	// hold, by the name a payload carries. A payload naming any other is an
+	// error.
+	messages map[string]message
+
 	// message is a message type a system workflow's payload may hold.
 	message struct {
 		new func() proto.Message
@@ -26,61 +29,52 @@ type (
 		// it is.
 		userData func(proto.Message) []*common.Payloads
 	}
-
-	// messages is every message type a policy knows its workflow's payloads to
-	// hold, found by the name a payload carries. A name it does not list is
-	// unknown, and its payload is an error.
-	messages func(name string) (message, bool)
 )
 
-// messageTable is messages for a fixed set of types.
-func messageTable(table map[string]message) messages {
-	return func(name string) (message, bool) {
-		m, ok := table[name]
-		return m, ok
-	}
+// codecs are the encodings a payload holds a message in.
+var codecs = map[string]struct {
+	unmarshal func([]byte, proto.Message) error
+	marshal   func(proto.Message) ([]byte, error)
+}{
+	"json/protobuf":   {protojson.Unmarshal, protojson.Marshal},
+	"binary/protobuf": {proto.Unmarshal, proto.Marshal},
 }
 
-// messageTypes is messages for the registered types with the given full names,
-// none of which holds user data.
-func messageTypes(names ...string) messages {
-	listed := make(map[string]bool, len(names))
+// registeredMessages is messages for the registered types with the given full
+// names, none of which holds user data. It panics on a name that is not
+// registered, which the policy's tests would find.
+func registeredMessages(names ...string) messages {
+	known := make(messages, len(names))
 	for _, name := range names {
-		listed[name] = true
-	}
-
-	return func(name string) (message, bool) {
-		if !listed[name] {
-			return message{}, false
-		}
-
 		mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
 		if err != nil {
-			return message{}, false
+			panic(fmt.Sprintf("syswf: %v", err))
 		}
-
-		return message{new: func() proto.Message { return mt.New().Interface() }}, true
+		known[name] = message{new: func() proto.Message { return mt.New().Interface() }}
 	}
+
+	return known
 }
 
-// payload seals or opens p, which a policy's workflow holds as a message of
-// one of the known types, sealing only the user data inside it.
+// payload seals or opens p, which a policy's workflow holds as a message of one
+// of the known types, sealing only the user data inside it.
 //
-// A payload that is not a proto message, such as a time or an ID, is left
-// as it is. One that names a type outside known is an error, so that a message
-// that gained user data is never sent in the clear, and so is one that does not
-// decode, which a message newer than this proxy knows would not.
-func (known messages) payload(who string, p Payload) error {
-	encoding := string(p.Payload.GetMetadata()[metadataEncoding])
-	if encoding != encodingJSON && encoding != encodingBinary {
+// A payload that is not a proto message, such as a time or an ID, is left as it
+// is. One that names an unknown type is an error, so that a message that gained
+// user data is never sent in the clear, and so is one that does not decode,
+// which a message newer than this proxy knows would not.
+func (known messages) payload(p Payload) error {
+	meta := p.Payload.GetMetadata()
+	codec, ok := codecs[string(meta[metadataEncoding])]
+	if !ok {
 		// Opening still opens it, for a payload a peer sealed whole.
 		return leaveAsIs(p)
 	}
 
-	name := string(p.Payload.GetMetadata()[metadataMessageType])
-	msg, ok := known(name)
+	name := string(meta[metadataMessageType])
+	msg, ok := known[name]
 	if !ok {
-		return fmt.Errorf("%s payload holds an unknown message type %q", who, name)
+		return fmt.Errorf("unknown message type %q", name)
 	}
 
 	if msg.userData == nil {
@@ -88,8 +82,8 @@ func (known messages) payload(who string, p Payload) error {
 	}
 
 	m := msg.new()
-	if err := unmarshal(encoding, p.Payload.GetData(), m); err != nil {
-		return fmt.Errorf("decode %s payload %q: %w", who, name, err)
+	if err := codec.unmarshal(p.Payload.GetData(), m); err != nil {
+		return fmt.Errorf("decode %q: %w", name, err)
 	}
 
 	for _, data := range msg.userData(m) {
@@ -101,27 +95,11 @@ func (known messages) payload(who string, p Payload) error {
 		}
 	}
 
-	data, err := marshal(encoding, m)
+	data, err := codec.marshal(m)
 	if err != nil {
-		return fmt.Errorf("encode %s payload %q: %w", who, name, err)
+		return fmt.Errorf("encode %q: %w", name, err)
 	}
 
 	p.Payload.Data = data
 	return nil
-}
-
-func unmarshal(encoding string, data []byte, m proto.Message) error {
-	if encoding == encodingJSON {
-		return protojson.Unmarshal(data, m)
-	}
-
-	return proto.Unmarshal(data, m)
-}
-
-func marshal(encoding string, m proto.Message) ([]byte, error) {
-	if encoding == encodingJSON {
-		return protojson.Marshal(m)
-	}
-
-	return proto.Marshal(m)
 }

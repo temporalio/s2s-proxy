@@ -29,7 +29,7 @@ func mark(ps *common.Payloads) error {
 func schedulerPayload(t *testing.T, encoding, name string, m proto.Message) *common.Payload {
 	var data []byte
 	var err error
-	if encoding == encodingJSON {
+	if encoding == "json/protobuf" {
 		data, err = protojson.Marshal(m)
 	} else {
 		data, err = proto.Marshal(m)
@@ -50,13 +50,13 @@ func TestSchedulerSealsOnlyUserData(t *testing.T) {
 		State: &schedspb.InternalState{ScheduleId: "sched", LastCompletionResult: &common.Payloads{Payloads: []*common.Payload{payload.EncodeString("result")}}},
 	}
 
-	for _, encoding := range []string{encodingJSON, encodingBinary} {
+	for _, encoding := range []string{"json/protobuf", "binary/protobuf"} {
 		t.Run(encoding, func(t *testing.T) {
 			p := schedulerPayload(t, encoding, "temporal.server.api.schedule.v1.StartScheduleArgs", args)
 			require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 
 			got := &schedspb.StartScheduleArgs{}
-			if encoding == encodingJSON {
+			if encoding == "json/protobuf" {
 				require.NoError(t, protojson.Unmarshal(p.GetData(), got))
 			} else {
 				require.NoError(t, proto.Unmarshal(p.GetData(), got))
@@ -73,18 +73,18 @@ func TestSchedulerSealsOnlyUserData(t *testing.T) {
 
 func TestSchedulerFailsClosed(t *testing.T) {
 	t.Run("unknown message", func(t *testing.T) {
-		p := schedulerPayload(t, encodingJSON, "temporal.server.api.schedule.v1.Surprise", &schedspb.StartWorkflowResponse{})
+		p := schedulerPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.Surprise", &schedspb.StartWorkflowResponse{})
 		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 	})
 	t.Run("undecodable message", func(t *testing.T) {
 		p := &common.Payload{
-			Metadata: map[string][]byte{metadataEncoding: []byte(encodingJSON), metadataMessageType: []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
+			Metadata: map[string][]byte{metadataEncoding: []byte("json/protobuf"), metadataMessageType: []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
 			Data:     []byte("{not json"),
 		}
 		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 	})
 	t.Run("visit error", func(t *testing.T) {
-		p := schedulerPayload(t, encodingJSON, "temporal.server.api.schedule.v1.FullUpdateRequest", &schedspb.FullUpdateRequest{Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
+		p := schedulerPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.FullUpdateRequest", &schedspb.FullUpdateRequest{Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
 			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{Input: &common.Payloads{Payloads: []*common.Payload{payload.EncodeString("x")}}},
 		}}}})
 		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: func(*common.Payloads) error { return errors.New("boom") }}))
@@ -98,7 +98,7 @@ func TestSchedulerLeavesPlainPayloads(t *testing.T) {
 }
 
 func TestSchedulerLeavesAMessageWithoutUserDataByteForByte(t *testing.T) {
-	p := schedulerPayload(t, encodingJSON, "temporal.server.api.schedule.v1.CancelWorkflowRequest", &schedspb.CancelWorkflowRequest{RequestId: "r"})
+	p := schedulerPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.CancelWorkflowRequest", &schedspb.CancelWorkflowRequest{RequestId: "r"})
 	want := append([]byte(nil), p.GetData()...)
 
 	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
@@ -108,7 +108,7 @@ func TestSchedulerLeavesAMessageWithoutUserDataByteForByte(t *testing.T) {
 // Every message the scheduler table names has to be a real one, so that a typo
 // is not a message that quietly never matches.
 func TestSchedulerMessagesAreRegistered(t *testing.T) {
-	for name := range schedulerMessageTable {
+	for name := range schedulerMessages {
 		_, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
 		require.NoError(t, err, name)
 	}

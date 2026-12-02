@@ -21,7 +21,7 @@ func (workerDeployment) Match(info ExecutionInfo) bool {
 }
 
 func (workerDeployment) Payload(p Payload) error {
-	return deploymentMessages.payload("worker deployment", p)
+	return deploymentMessages.payload(p)
 }
 
 // deploymentPackage is the proto package of the messages below.
@@ -93,4 +93,4 @@ var deploymentMessageNames = []string{
 	"temporal.server.api.deployment.v1.WorkerDeploymentWorkflowMemo",
 }
 
-var deploymentMessages = messageTypes(deploymentMessageNames...)
+var deploymentMessages = registeredMessages(deploymentMessageNames...)
