@@ -22,6 +22,7 @@ func cloneTables(t payloadTables) payloadTables {
 		Ignored:    maps.Clone(t.Ignored),
 
 		NamespaceIDs: maps.Clone(t.NamespaceIDs),
+		WorkflowIDs:  maps.Clone(t.WorkflowIDs),
 
 		DecodeTargets: slices.Clone(t.DecodeTargets),
 	}
@@ -192,4 +193,32 @@ func TestBuildPayloadsRejectsStaleNamespaceID(t *testing.T) {
 
 	_, err := buildPayloads(log.NewNoopLogger(), tables)
 	require.ErrorContains(t, err, "temporal.server.api.persistence.v1.NamespaceDetail never matched")
+}
+
+// Messages naming their workflow_id directly are scoped by it, and those in
+// WorkflowIDs by the field it points at, beside their namespace ID, so a
+// schedule's payloads can be told apart wherever they are visited.
+func TestBuildPayloadsScopesByWorkflowID(t *testing.T) {
+	out := generatePayloads(t, adminPayloadTables)
+
+	require.Regexp(t, `x\d+ := oneof\.HistoryTaskAttributes\n\t+\{\n\t+ctx := withNamespaceID\(ctx, x\d+\.GetNamespaceId\(\)\)\n\t+ctx = withWorkflowID\(ctx, x\d+\.GetWorkflowId\(\)\)`, out)
+	require.Regexp(t, `y\d+ := x\d+\.GetWorkflowState\(\)\n\t+\{\n\t+ctx := withNamespaceID\(ctx, y\d+\.GetExecutionInfo\(\)\.GetNamespaceId\(\)\)\n\t+ctx = withWorkflowID\(ctx, y\d+\.GetExecutionInfo\(\)\.GetWorkflowId\(\)\)`, out)
+}
+
+// Memo maps of payloads put each entry's key on the context; other maps of
+// payloads, search attributes above all, do not.
+func TestBuildPayloadsScopesMemoByKey(t *testing.T) {
+	out := generatePayloads(t, adminPayloadTables)
+
+	require.Regexp(t, `for (key\d+), val\d+ := range y\d+\.GetMemo\(\) \{\n\t+ctx := withMemoKey\(ctx, (key\d+)\)`, out)
+	require.NotRegexp(t, `for key\d+, val\d+ := range y\d+\.GetSearchAttributes\(\)`, out)
+}
+
+func TestBuildPayloadsRejectsBadWorkflowIDPath(t *testing.T) {
+	const n protoreflect.FullName = "temporal.server.api.persistence.v1.WorkflowMutableState"
+	tables := cloneTables(adminPayloadTables)
+	tables.WorkflowIDs[n] = "execution_info.nope"
+
+	_, err := buildPayloads(log.NewNoopLogger(), tables)
+	require.ErrorContains(t, err, "workflow ID of "+string(n)+": nope is not a singular field")
 }

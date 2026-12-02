@@ -121,7 +121,8 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
 		var err error
-		if open, err = newAdminVisit(visitPayloads(enc, codec.Chain.Decode), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		openPayloads, restore := schedulerAware(visitPayloads(enc, codec.Chain.Decode), visitFailureOpts(restoreFailure), true, false)
+		if open, err = newAdminVisit(openPayloads, restore, true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -132,7 +133,8 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 			}
 
 			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(visitPayloads(enc, sealFn), encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			sealPayloads, encode := schedulerAware(visitPayloads(enc, sealFn), encode, false, true)
+			if seal, err = newAdminVisit(sealPayloads, encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}
@@ -177,9 +179,9 @@ func newAdminVisit(
 // error's details, on the way back. A failed visit on the way out returns
 // before anything is sent.
 //
-// A request naming a namespace by ID scopes both visits to it, since replies
-// such as raw history carry payloads but no ID of their own. IDs deeper in
-// either message still take precedence for the parts they cover.
+// A request naming a namespace by ID, or a workflow, scopes both visits to it,
+// since replies such as raw history carry payloads but no ID of their own. IDs
+// deeper in either message still take precedence for the parts they cover.
 //
 // A failed visit is reported to obs in full, then returned as its
 // [VisitError], so the caller gets the generic status.
@@ -190,6 +192,7 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 				ctx = withNamespaceID(ctx, id)
 			}
 		}
+		ctx = withWorkflowID(ctx, requestWorkflowID(request))
 
 		failed := func(err error) error {
 			visitErr, ok := asVisitError(err)
@@ -212,6 +215,26 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 		}
 
 		return failed(resp.visit(ctx, reply))
+	}
+}
+
+// requestWorkflowID returns the workflow ID an admin request names, or "".
+// Replies such as raw history and mutable state carry no ID of their own, so
+// the request's scopes them, and tells a system workflow's apart.
+func requestWorkflowID(request any) string {
+	switch r := request.(type) {
+	case interface {
+		GetExecution() *common.WorkflowExecution
+	}:
+		return r.GetExecution().GetWorkflowId()
+	case interface {
+		GetWorkflowExecution() *common.WorkflowExecution
+	}:
+		return r.GetWorkflowExecution().GetWorkflowId()
+	case interface{ GetWorkflowId() string }:
+		return r.GetWorkflowId()
+	default:
+		return ""
 	}
 }
 

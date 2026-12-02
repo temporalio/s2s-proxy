@@ -75,6 +75,46 @@ func namespaceIDFrom(ctx context.Context) (string, bool) {
 	return id, ok
 }
 
+// workflowIDKey is where the generated visitor leaves the workflow ID of the
+// part of an admin message being visited.
+type workflowIDKey struct{}
+
+// withWorkflowID returns ctx carrying id, the workflow ID the part of an admin
+// message about to be visited names. It is how the payloads of system
+// workflows, which the receiving server decodes itself, are told apart from the
+// customer's. Unlike withNamespaceID, an empty ID leaves ctx as it was, so a
+// nested message with the field unset does not drop the ID its parent named.
+func withWorkflowID(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+
+	return context.WithValue(ctx, workflowIDKey{}, id)
+}
+
+// workflowIDFrom returns the workflow ID withWorkflowID put on ctx, or "".
+func workflowIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(workflowIDKey{}).(string)
+	return id
+}
+
+// memoKeyKey is where the generated visitor leaves the key of the memo entry
+// being visited, for memos held by server-internal messages. Memos in public
+// messages are found through the payload visitor's parent instead.
+type memoKeyKey struct{}
+
+// withMemoKey returns ctx carrying key, the memo entry about to be visited.
+func withMemoKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, memoKeyKey{}, key)
+}
+
+// memoKeyFrom returns the memo key withMemoKey put on ctx, and whether there
+// was one.
+func memoKeyFrom(ctx context.Context) (string, bool) {
+	key, ok := ctx.Value(memoKeyKey{}).(string)
+	return key, ok
+}
+
 // visitPayloadInPlace runs the payload visitor over p, a payload held directly by
 // a server-internal message, and copies the result over p. Copying rather than
 // swapping the pointer means the generated code needs no setters, and it works

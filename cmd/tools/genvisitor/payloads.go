@@ -44,6 +44,12 @@ type (
 		// own need no entry. Either way, everything below the message is visited
 		// with that ID on its context.
 		NamespaceIDs map[protoreflect.FullName]string
+		// WorkflowIDs is NamespaceIDs for the workflow ID: it maps a message whose
+		// workflow ID is nested to the dotted path of the field holding it, and
+		// messages with a workflow_id field of their own need no entry. Everything
+		// below the message is visited with that ID on its context, which is how
+		// system workflows are told apart from the customer's.
+		WorkflowIDs map[protoreflect.FullName]string
 	}
 
 	// payloadHelper names the hand-written function that walks a message, and
@@ -65,6 +71,8 @@ type (
 		inertMemo map[protoreflect.FullName]bool
 		// nsGetters holds the getter chain reading each NamespaceIDs entry's ID.
 		nsGetters map[protoreflect.FullName]string
+		// wfGetters holds the getter chain reading each WorkflowIDs entry's ID.
+		wfGetters map[protoreflect.FullName]string
 	}
 )
 
@@ -159,6 +167,12 @@ var adminPayloadTables = payloadTables{
 		"temporal.server.api.persistence.v1.WorkflowMutableState":         "execution_info.namespace_id",
 		"temporal.server.api.persistence.v1.WorkflowMutableStateMutation": "execution_info.namespace_id",
 	},
+	WorkflowIDs: map[protoreflect.FullName]string{
+		// The same as NamespaceIDs: activities, buffered events, and CHASM nodes
+		// sit beside the execution info, not under it.
+		"temporal.server.api.persistence.v1.WorkflowMutableState":         "execution_info.workflow_id",
+		"temporal.server.api.persistence.v1.WorkflowMutableStateMutation": "execution_info.workflow_id",
+	},
 	// What a serialized history task decodes to, one per persisted category.
 	DecodeTargets: []protoreflect.FullName{
 		"temporal.server.api.persistence.v1.ArchivalTaskInfo",
@@ -210,7 +224,8 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 		return returnOnErr(fmt.Sprintf("%s(ctx, opts, %q, %s)", tables.Helpers[md.FullName()].Name, path.String(), v))
 	})
 	e.SetCheck(c.check)
-	e.SetScope(c.namespaceScope)
+	e.SetScope(c.executionScope)
+	e.SetMapKeyScope(memoKeyScope)
 
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
 		if mt.Descriptor().ParentFile().Package() == adminServicePackage {
@@ -250,15 +265,20 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		}
 	}
 
-	getters := make(map[protoreflect.FullName]string, len(tables.NamespaceIDs))
-	for name, path := range tables.NamespaceIDs {
-		g, err := namespaceIDGetter(name, path)
-		if err != nil {
-			errs = append(errs, err)
-			continue
+	idGetters := func(what string, paths map[protoreflect.FullName]string) map[protoreflect.FullName]string {
+		getters := make(map[protoreflect.FullName]string, len(paths))
+		for name, path := range paths {
+			g, err := idGetter(what, name, path)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			getters[name] = g
 		}
-		getters[name] = g
+		return getters
 	}
+	nsGetters := idGetters("namespace ID", tables.NamespaceIDs)
+	wfGetters := idGetters("workflow ID", tables.WorkflowIDs)
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -269,20 +289,21 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		used:      map[protoreflect.FullName]bool{},
 		reach:     map[protoreflect.FullName]bool{},
 		inertMemo: map[protoreflect.FullName]bool{},
-		nsGetters: getters,
+		nsGetters: nsGetters,
+		wfGetters: wfGetters,
 	}, nil
 }
 
-// namespaceIDGetter returns the getter chain that reads the string field at
-// the dotted path from a message of type name.
-func namespaceIDGetter(name protoreflect.FullName, path string) (string, error) {
+// idGetter returns the getter chain that reads the string field at the dotted
+// path from a message of type name. what names the ID in errors.
+func idGetter(what string, name protoreflect.FullName, path string) (string, error) {
 	d, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
 	if err != nil {
-		return "", fmt.Errorf("namespace ID of %s: %w", name, err)
+		return "", fmt.Errorf("%s of %s: %w", what, name, err)
 	}
 	md, ok := d.(protoreflect.MessageDescriptor)
 	if !ok {
-		return "", fmt.Errorf("namespace ID of %s: not a message", name)
+		return "", fmt.Errorf("%s of %s: not a message", what, name)
 	}
 
 	var getters []string
@@ -290,18 +311,18 @@ func namespaceIDGetter(name protoreflect.FullName, path string) (string, error) 
 	for i, part := range parts {
 		f := md.Fields().ByName(protoreflect.Name(part))
 		if f == nil || f.IsList() || f.IsMap() {
-			return "", fmt.Errorf("namespace ID of %s: %s is not a singular field of %s", name, part, md.FullName())
+			return "", fmt.Errorf("%s of %s: %s is not a singular field of %s", what, name, part, md.FullName())
 		}
 		getters = append(getters, fmt.Sprintf("Get%s()", camelToPascalCase(f.JSONName())))
 
 		if i == len(parts)-1 {
 			if f.Kind() != protoreflect.StringKind {
-				return "", fmt.Errorf("namespace ID of %s: %s is not a string", name, f.FullName())
+				return "", fmt.Errorf("%s of %s: %s is not a string", what, name, f.FullName())
 			}
 			break
 		}
 		if f.Kind() != protoreflect.MessageKind {
-			return "", fmt.Errorf("namespace ID of %s: %s is not a message", name, f.FullName())
+			return "", fmt.Errorf("%s of %s: %s is not a message", what, name, f.FullName())
 		}
 		md = f.Message()
 	}
@@ -347,20 +368,58 @@ func (c *payloadClassifier) isHelper(vt VisitType, _ VisitPath) bool {
 	return false
 }
 
-// namespaceScope returns the code that puts the namespace ID a message of type
-// md names, read from v, on ctx, or nothing when it names none: its own
-// namespace_id field, or the one NamespaceIDs points at.
-func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDescriptor) string {
-	getter, ok := c.nsGetters[md.FullName()]
-	if !ok {
-		f := md.Fields().ByName("namespace_id")
-		if f == nil || f.Kind() != protoreflect.StringKind || f.IsList() {
-			return ""
-		}
-		getter = "GetNamespaceId()"
+// executionScope returns the code that puts the namespace and workflow IDs a
+// message of type md names, read from v, on ctx, or nothing when it names
+// neither. Each comes from the message's own namespace_id or workflow_id field,
+// or from the field NamespaceIDs or WorkflowIDs points at. An ID the message
+// does not name is left as the enclosing scope set it.
+func (c *payloadClassifier) executionScope(v string, md protoreflect.MessageDescriptor) string {
+	var lines []string
+	if getter := c.ownIDGetter(md, c.nsGetters, "namespace_id"); getter != "" {
+		lines = append(lines, fmt.Sprintf("withNamespaceID(ctx, %s.%s)", v, getter))
+	}
+	if getter := c.ownIDGetter(md, c.wfGetters, "workflow_id"); getter != "" {
+		lines = append(lines, fmt.Sprintf("withWorkflowID(ctx, %s.%s)", v, getter))
 	}
 
-	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)", v, getter)
+	for i, call := range lines {
+		if i == 0 {
+			lines[i] = "ctx := " + call
+		} else {
+			lines[i] = "ctx = " + call
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// memoKeyScope returns the code that puts the key of a memo entry on ctx, for
+// memo maps of payloads, or nothing for any other map. A system workflow's memo
+// mixes entries the server reads with the customer's own, and the key is what
+// tells them apart.
+func memoKeyScope(key string, fd protoreflect.FieldDescriptor) string {
+	if fd.Name() != "memo" || fd.MapKey().Kind() != protoreflect.StringKind {
+		return ""
+	}
+	if v := fd.MapValue().Message(); v == nil || v.FullName() != payloadMessage {
+		return ""
+	}
+
+	return fmt.Sprintf("ctx := withMemoKey(ctx, %s)", key)
+}
+
+// ownIDGetter returns the getter chain reading an ID of a message of type md:
+// the one getters points at, or else its own string field named field, or
+// nothing.
+func (c *payloadClassifier) ownIDGetter(md protoreflect.MessageDescriptor, getters map[protoreflect.FullName]string, field protoreflect.Name) string {
+	if getter, ok := getters[md.FullName()]; ok {
+		return getter
+	}
+
+	f := md.Fields().ByName(field)
+	if f == nil || f.Kind() != protoreflect.StringKind || f.IsList() {
+		return ""
+	}
+	return fmt.Sprintf("Get%s()", camelToPascalCase(f.JSONName()))
 }
 
 func (c *payloadClassifier) matchField(vt VisitType, table map[protoreflect.FullName]bool) bool {
@@ -387,6 +446,9 @@ func (c *payloadClassifier) check(vt VisitType, path VisitPath, matched bool) (A
 	}
 	if md, ok := vt.AsMessage(); ok {
 		if _, ok := c.nsGetters[md.FullName()]; ok {
+			c.used[md.FullName()] = true
+		}
+		if _, ok := c.wfGetters[md.FullName()]; ok {
 			c.used[md.FullName()] = true
 		}
 	}
@@ -500,7 +562,7 @@ func (c *payloadClassifier) isInertField(f protoreflect.FieldDescriptor) bool {
 // the server has since removed.
 func (c *payloadClassifier) unused() error {
 	var names []protoreflect.FullName
-	for _, n := range slices.Concat(keys(c.tables.EventBlobs), keys(c.tables.Opaque), keys(c.tables.Helpers), keys(c.tables.Ignored), keys(c.tables.NamespaceIDs)) {
+	for _, n := range slices.Concat(keys(c.tables.EventBlobs), keys(c.tables.Opaque), keys(c.tables.Helpers), keys(c.tables.Ignored), keys(c.tables.NamespaceIDs), keys(c.tables.WorkflowIDs)) {
 		if !c.used[n] {
 			names = append(names, n)
 		}
