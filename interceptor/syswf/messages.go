@@ -2,15 +2,12 @@ package syswf
 
 import (
 	"fmt"
-	"sync"
 
 	"go.temporal.io/api/common/v1"
-	"go.temporal.io/api/failure/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
-	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const (
@@ -65,87 +62,4 @@ func registeredMessages(names ...string) messages {
 	}
 
 	return known
-}
-
-var (
-	payloadNames = map[protoreflect.FullName]bool{
-		(&common.Payload{}).ProtoReflect().Descriptor().FullName():  true,
-		(&common.Payloads{}).ProtoReflect().Descriptor().FullName(): true,
-		(&failure.Failure{}).ProtoReflect().Descriptor().FullName(): true,
-		(&anypb.Any{}).ProtoReflect().Descriptor().FullName():       true,
-	}
-
-	holdsMemo sync.Map
-)
-
-// holdsData reports whether a message of type md can hold a payload or a failure,
-// directly or through any field. An Any counts, since it can hold anything. A
-// message that cannot has nothing to seal.
-func holdsData(md protoreflect.MessageDescriptor) bool {
-	return holdsDataVisiting(md, map[protoreflect.FullName]bool{})
-}
-
-func holdsDataVisiting(md protoreflect.MessageDescriptor, visiting map[protoreflect.FullName]bool) bool {
-	name := md.FullName()
-	if payloadNames[name] {
-		return true
-	}
-	if known, ok := holdsMemo.Load(name); ok {
-		return known.(bool)
-	}
-	if visiting[name] {
-		// A cycle adds nothing the first visit has not already found.
-		return false
-	}
-	visiting[name] = true
-
-	found := false
-	fields := md.Fields()
-	for i := 0; i < fields.Len() && !found; i++ {
-		fd := fields.Get(i)
-		if fd.IsMap() {
-			fd = fd.MapValue()
-		}
-		if fd.Kind() == protoreflect.MessageKind || fd.Kind() == protoreflect.GroupKind {
-			found = holdsDataVisiting(fd.Message(), visiting)
-		}
-	}
-
-	delete(visiting, name)
-	if found || len(visiting) == 0 {
-		// A negative answer reached inside a cycle may be wrong, so only a complete walk is kept.
-		holdsMemo.Store(name, found)
-	}
-	return found
-}
-
-// keyOf returns the key under which payload sits in a map field of parent, or "".
-func keyOf(parent proto.Message, payload *common.Payload) string {
-	var key string
-
-	parent.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		if !fd.IsMap() || fd.MapValue().Kind() != protoreflect.MessageKind {
-			return true
-		}
-
-		v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
-			switch held := mv.Message().Interface().(type) {
-			case *common.Payload:
-				if held == payload {
-					key = k.String()
-				}
-			case *common.Payloads:
-				for _, p := range held.GetPayloads() {
-					if p == payload {
-						key = k.String()
-					}
-				}
-			}
-			return key == ""
-		})
-
-		return key == ""
-	})
-
-	return key
 }

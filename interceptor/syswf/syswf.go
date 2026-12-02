@@ -223,3 +223,34 @@ func (p Payload) sealWhole() error {
 
 	return p.requireSealed(&common.Payloads{Payloads: []*common.Payload{p.Payload}})
 }
+
+// keyOf returns the key under which payload sits in a map field of parent, or "".
+func keyOf(parent proto.Message, payload *common.Payload) string {
+	var key string
+
+	parent.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if !fd.IsMap() || fd.MapValue().Kind() != protoreflect.MessageKind {
+			return true
+		}
+
+		v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
+			switch held := mv.Message().Interface().(type) {
+			case *common.Payload:
+				if held == payload {
+					key = k.String()
+				}
+			case *common.Payloads:
+				for _, p := range held.GetPayloads() {
+					if p == payload {
+						key = k.String()
+					}
+				}
+			}
+			return key == ""
+		})
+
+		return key == ""
+	})
+
+	return key
+}
