@@ -238,16 +238,34 @@ func TestSystemRunSenderLookupOnlyClassifiesOpening(t *testing.T) {
 	require.Equal(t, 1, sender.calls(), "sealing only consulted local history")
 }
 
-func TestSystemRunSenderLookupFailureIsNotCached(t *testing.T) {
+func TestSystemRunMissingOnBothClustersIsNotCached(t *testing.T) {
 	local := &fakeRunDescriber{err: wireErr(serviceerror.NewNotFound("not applied locally"))}
 	sender := &fakeRunDescriber{err: wireErr(serviceerror.NewNotFound("not on the sender"))}
 	names := newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}})
 	k := newRunKinds(names, local, sender, 100, &fakeRunObserver{})
 	ref := interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}
 
+	system, err := k.SystemRun(t.Context(), ref, false)
+	require.NoError(t, err)
+	require.False(t, system)
+
+	sender.err, sender.resp = nil, describeResp(t, "temporal-sys-per-ns-tq")
+	system, err = k.SystemRun(t.Context(), ref, false)
+	require.NoError(t, err)
+	require.True(t, system)
+	require.Equal(t, 2, sender.calls(), "missing history did not cache a customer-run classification")
+}
+
+func TestSystemRunSenderLookupFailureIsNotCached(t *testing.T) {
+	local := &fakeRunDescriber{err: wireErr(serviceerror.NewNotFound("not applied locally"))}
+	sender := &fakeRunDescriber{err: status.Error(codes.PermissionDenied, "cannot read sender history")}
+	names := newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}})
+	k := newRunKinds(names, local, sender, 100, &fakeRunObserver{})
+	ref := interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}
+
 	_, err := k.SystemRun(t.Context(), ref, false)
 	require.ErrorContains(t, err, "failed to read sender history")
-	require.Equal(t, codes.NotFound, status.Code(err))
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	sender.err, sender.resp = nil, describeResp(t, "orders")
 	system, err := k.SystemRun(t.Context(), ref, false)

@@ -91,9 +91,11 @@ type (
 	// allow both. When opening and a run is missing locally, the proxy asks
 	// the sending cluster for its first history batch. The peer connection
 	// must allow GetWorkflowExecutionRawHistoryV2. The sender's answer is
-	// cached only for opening. If the lookup fails, the replication message
-	// fails. When local.credentials.identity is "proxy" or "strip" the proxy
-	// checks this at startup and refuses to start if either call is denied.
+	// cached only for opening. If neither cluster finds the run, the proxy
+	// uses ordinary decryption and lets the target handle the task. Other
+	// sender lookup errors fail the message. When local.credentials.identity
+	// is "proxy" or "strip", the proxy checks local permissions at startup
+	// and refuses to start if either local call is denied.
 	// Under "default" the caller's credentials are forwarded, which do not exist
 	// at startup, so nothing is checked. CHASM (V2) schedules are not supported
 	// yet. An older proxy, or one with SystemWorkflows off, cannot open the

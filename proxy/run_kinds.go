@@ -184,6 +184,11 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 	}
 
 	system, err = readRunKind(ctx, k.sender, req)
+	if isNotFound(err) {
+		// A stale task can outlive its history on both clusters. Let the
+		// target handle it and leave the run unclassified in the cache.
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("failed to read sender history of run %q: %w", r.RunID, err)
 	}

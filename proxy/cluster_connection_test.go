@@ -647,14 +647,14 @@ func startRecordingCluster(t *testing.T, address string) (*recordingWorkflowServ
 	return svc, admin
 }
 
-// recordingAdminService answers every replication stream, and every
-// GetDLQReplicationMessages call, with the response setNext left. Streams are
-// then held open until the caller goes away.
+// recordingAdminService sends the configured responses on replication streams
+// and uses the first response for GetDLQReplicationMessages. Streams stay open
+// until the caller goes away.
 type recordingAdminService struct {
 	adminservice.UnimplementedAdminServiceServer
 
 	mu         sync.Mutex
-	next       *adminservice.StreamWorkflowReplicationMessagesResponse
+	next       []*adminservice.StreamWorkflowReplicationMessagesResponse
 	lastImport *adminservice.ImportWorkflowExecutionRequest
 	// describedNamespaces are the namespace IDs whose runs' histories were read.
 	describedNamespaces []string
@@ -725,21 +725,23 @@ func (s *recordingAdminService) importedInput(t *testing.T) *commonpb.Payload {
 	return input[0]
 }
 
-func (s *recordingAdminService) setNext(r *adminservice.StreamWorkflowReplicationMessagesResponse) {
+func (s *recordingAdminService) setNext(responses ...*adminservice.StreamWorkflowReplicationMessagesResponse) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.next = r
+	s.next = responses
 }
 
-func (s *recordingAdminService) getNext() *adminservice.StreamWorkflowReplicationMessagesResponse {
+func (s *recordingAdminService) getNext() []*adminservice.StreamWorkflowReplicationMessagesResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.next
 }
 
 func (s *recordingAdminService) StreamWorkflowReplicationMessages(stream adminservice.AdminService_StreamWorkflowReplicationMessagesServer) error {
-	if err := stream.Send(s.getNext()); err != nil {
-		return err
+	for _, response := range s.getNext() {
+		if err := stream.Send(response); err != nil {
+			return err
+		}
 	}
 
 	<-stream.Context().Done()
@@ -747,8 +749,12 @@ func (s *recordingAdminService) StreamWorkflowReplicationMessages(stream adminse
 }
 
 func (s *recordingAdminService) GetDLQReplicationMessages(context.Context, *adminservice.GetDLQReplicationMessagesRequest) (*adminservice.GetDLQReplicationMessagesResponse, error) {
+	responses := s.getNext()
+	if len(responses) == 0 {
+		return &adminservice.GetDLQReplicationMessagesResponse{}, nil
+	}
 	return &adminservice.GetDLQReplicationMessagesResponse{
-		ReplicationTasks: s.getNext().GetMessages().GetReplicationTasks(),
+		ReplicationTasks: responses[0].GetMessages().GetReplicationTasks(),
 	}, nil
 }
 
@@ -1028,6 +1034,11 @@ func TestNewEncryptorsChecksRunLookupsWithTheProxysOwnCredentials(t *testing.T) 
 // service would, and returns the first response or error.
 func recvReplication(t *testing.T, address string) (*adminservice.StreamWorkflowReplicationMessagesResponse, error) {
 	t.Helper()
+	return openReplicationStream(t, address).Recv()
+}
+
+func openReplicationStream(t *testing.T, address string) adminservice.AdminService_StreamWorkflowReplicationMessagesClient {
+	t.Helper()
 
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
@@ -1043,7 +1054,7 @@ func recvReplication(t *testing.T, address string) (*adminservice.StreamWorkflow
 	stream, err := adminservice.NewAdminServiceClient(conn).StreamWorkflowReplicationMessages(ctx)
 	require.NoError(t, err)
 
-	return stream.Recv()
+	return stream
 }
 
 func replicationOf(tasks ...*replicationspb.ReplicationTask) *adminservice.StreamWorkflowReplicationMessagesResponse {
@@ -1161,6 +1172,36 @@ func TestClusterConnectionEncryptsReplicationStreams(t *testing.T) {
 		require.Equal(t, codec.EncryptionEncoding, encodingOf(got))
 		require.NotContains(t, string(got.GetData()), "dlq")
 	})
+}
+
+func TestClusterConnectionKeepsReplicatingAfterMissingRun(t *testing.T) {
+	c := startEncryptingConnection(t, true, func(cfg *config.ClusterConnConfig) {
+		cfg.EncryptionConfig.SystemWorkflows = true
+	})
+	const staleRunID = "deleted-run"
+	history := describeResp(t, "customer-tq")
+	runHistory := func(req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+		if req.GetExecution().GetRunId() == staleRunID {
+			return nil, status.Error(codes.NotFound, "run deleted")
+		}
+		return history, nil
+	}
+	c.localAdmin.setHistory(runHistory)
+	c.remoteAdmin.setHistory(runHistory)
+
+	stale := activityReplicationTask(c.sealedPayload(t, `"stale"`))
+	stale.GetSyncActivityTaskAttributes().RunId = staleRunID
+	live := activityReplicationTask(c.sealedPayload(t, `"live"`))
+	c.remoteAdmin.setNext(replicationOf(stale), replicationOf(live))
+
+	stream := openReplicationStream(t, c.outbound)
+	for _, want := range []string{`"stale"`, `"live"`} {
+		resp, err := stream.Recv()
+		require.NoError(t, err)
+		require.True(t, proto.Equal(plainPayload(want), activityDetail(t, resp)))
+	}
+	require.Equal(t, []string{testNamespaceID, testNamespaceID}, c.localAdmin.described())
+	require.Equal(t, []string{testNamespaceID}, c.remoteAdmin.described(), "only the missing run required a sender lookup")
 }
 
 func TestClusterConnectionOpensScheduleBatchUsingSenderHistory(t *testing.T) {
