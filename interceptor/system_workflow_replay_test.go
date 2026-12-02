@@ -20,6 +20,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	deploymentspb "go.temporal.io/server/api/deployment/v1"
+	replication "go.temporal.io/server/api/replication/v1"
 	schedspb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/payload"
@@ -61,12 +62,36 @@ func loadHistory(t *testing.T, filename string) *historypb.History {
 	return history
 }
 
-// sealedAs puts history through the encryptor as the history of the workflow with ID workflowID, the way a
-// replication reply carries it, and returns what the peer would store.
-func sealedAs(t *testing.T, workflowID string, history *historypb.History) *historypb.History {
+// path is a way the admin service carries a history to the peer, and so a way a policy has to find the workflow ID
+// of the events it seals.
+type path struct {
+	name string
+	// seal puts events through the encryptor as the history of the workflow workflowID, and returns what the peer
+	// would store.
+	seal func(t *testing.T, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent
+}
+
+var paths = []path{
+	{"raw history", sealedAsRawHistory},
+	{"replication task", sealedAsReplicationTask},
+}
+
+func sealingEncryptor(t *testing.T) *AdminEncryptor {
 	t.Helper()
 
-	blob, err := serializer.SerializeEvents(history.GetEvents())
+	// Failures are sealed too, as they are wherever the customer turns that on.
+	cfg := reverseConfig(&fakeVault{})
+	cfg.EncodeFailures = true
+
+	return requireAdminEncryptor(t, cfg)
+}
+
+// sealedAsRawHistory is how a reply to a request for a workflow's history carries it. The reply names no
+// execution, so the policy takes the workflow ID from the request.
+func sealedAsRawHistory(t *testing.T, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent {
+	t.Helper()
+
+	blob, err := serializer.SerializeEvents(events)
 	require.NoError(t, err)
 
 	reply := &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*commonpb.DataBlob{blob}}
@@ -74,18 +99,37 @@ func sealedAs(t *testing.T, workflowID string, history *historypb.History) *hist
 		NamespaceId: "ns-id",
 		Execution:   &commonpb.WorkflowExecution{WorkflowId: workflowID},
 	}
+	require.NoError(t, adminCall(t, sealingEncryptor(t).Unary, request, reply, func() error { return nil }))
 
-	// Failures are sealed too, as they are wherever the customer turns that on.
-	cfg := reverseConfig(&fakeVault{})
-	cfg.EncodeFailures = true
-
-	e := requireAdminEncryptor(t, cfg)
-	require.NoError(t, adminCall(t, e.Unary, request, reply, func() error { return nil }))
-
-	events, err := serializer.DeserializeEvents(reply.GetHistoryBatches()[0])
+	out, err := serializer.DeserializeEvents(reply.GetHistoryBatches()[0])
 	require.NoError(t, err)
 
-	return &historypb.History{Events: events}
+	return out
+}
+
+// sealedAsReplicationTask is how replication carries it: a task that names the workflow itself.
+func sealedAsReplicationTask(t *testing.T, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent {
+	t.Helper()
+
+	blob, err := serializer.SerializeEvents(events)
+	require.NoError(t, err)
+
+	reply := dlqReply(&replication.ReplicationTask{Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+		HistoryTaskAttributes: &replication.HistoryTaskAttributes{NamespaceId: "ns-id", WorkflowId: workflowID, RunId: "run", Events: blob},
+	}})
+	require.NoError(t, adminCall(t, sealingEncryptor(t).Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+
+	out, err := serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.NoError(t, err)
+
+	return out
+}
+
+// sealedAs puts history through the encryptor by the given path.
+func sealedAs(t *testing.T, via path, workflowID string, history *historypb.History) *historypb.History {
+	t.Helper()
+
+	return &historypb.History{Events: via.seal(t, workflowID, history.GetEvents())}
 }
 
 func schedulerReplayer() worker.WorkflowReplayer {
@@ -157,26 +201,28 @@ func TestSchedulerHistoriesReplayWhenSealed(t *testing.T) {
 	logger := log.NewSdkLogger(log.NewTestLogger())
 
 	for _, file := range schedulerFixtures(t) {
-		t.Run(filepath.Base(file), func(t *testing.T) {
-			history := withCustomerData(t, loadHistory(t, file))
+		for _, via := range paths {
+			t.Run(filepath.Base(file)+" by "+via.name, func(t *testing.T) {
+				history := withCustomerData(t, loadHistory(t, file))
 
-			// The replayer changes the history it is given, so every replay gets its own copy.
-			clone := func(h *historypb.History) *historypb.History { return proto.Clone(h).(*historypb.History) }
+				// The replayer changes the history it is given, so every replay gets its own copy.
+				clone := func(h *historypb.History) *historypb.History { return proto.Clone(h).(*historypb.History) }
 
-			require.NoError(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(history)), "the history replays as it is")
+				require.NoError(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(history)), "the history replays as it is")
 
-			sealed := sealedAs(t, "temporal-sys-scheduler:replay", history)
-			require.NoError(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(sealed)),
-				"the history replays after the proxy has sealed it as a schedule's")
+				sealed := sealedAs(t, via, "temporal-sys-scheduler:replay", history)
+				require.NoError(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(sealed)),
+					"the history replays after the proxy has sealed it as a schedule's")
 
-			wire, err := proto.Marshal(sealed)
-			require.NoError(t, err)
-			require.NotContains(t, string(wire), "CANARY", "customer data is readable after the proxy sealed the history")
+				wire, err := proto.Marshal(sealed)
+				require.NoError(t, err)
+				require.NotContains(t, string(wire), "CANARY", "customer data is readable after the proxy sealed the history")
 
-			ordinary := sealedAs(t, "wf", history)
-			require.Error(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(ordinary)),
-				"a history sealed whole cannot replay, or this test would not notice a payload left sealed")
-		})
+				ordinary := sealedAs(t, via, "wf", history)
+				require.Error(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(ordinary)),
+					"a history sealed whole cannot replay, or this test would not notice a payload left sealed")
+			})
+		}
 	}
 }
 
@@ -226,7 +272,7 @@ func TestWorkerDeploymentHistoriesReplayWhenSealed(t *testing.T) {
 				id = "temporal-sys-worker-deployment-version:replay"
 			}
 
-			sealed := sealedAs(t, id, history)
+			sealed := sealedAs(t, paths[0], id, history)
 			require.NoError(t, replayer.ReplayWorkflowHistory(logger, clone(sealed)),
 				"the history replays after the proxy has sealed it as a deployment's")
 		})
