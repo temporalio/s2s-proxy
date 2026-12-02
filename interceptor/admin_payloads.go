@@ -19,6 +19,8 @@ import (
 
 // AdminVisitOptions configures a visit over an admin service message.
 type AdminVisitOptions struct {
+	// ExecutionClassifier enables preserving system payloads on replication responses.
+	ExecutionClassifier ExecutionClassifier
 	// PayloadOptions is passed to proxy.VisitPayloads for every public API message
 	// reached, and its Visitor is called directly for payloads held by
 	// server-internal messages. SkipSearchAttributes applies to both.
@@ -85,6 +87,9 @@ func visitPayloadInPlace(ctx context.Context, opts AdminVisitOptions, p *common.
 		return nil
 	}
 
+	if preserve, err := preserveExecution(ctx, opts, nil); preserve || err != nil {
+		return err
+	}
 	vctx := &proxy.VisitPayloadsContext{Context: ctx, SinglePayloadRequired: true}
 	out, err := opts.PayloadOptions.Visitor(vctx, []*common.Payload{p})
 	if err != nil {
@@ -118,6 +123,9 @@ func visitMessage(ctx context.Context, opts AdminVisitOptions, m proto.Message) 
 // visitPublic visits m's payloads, and its failures when opts has failure work,
 // in the order opts asks for.
 func visitPublic(ctx context.Context, opts AdminVisitOptions, m proto.Message) error {
+	if preserve, err := preserveExecution(ctx, opts, nil); preserve || err != nil {
+		return err
+	}
 	payloads := func() error { return proxy.VisitPayloads(ctx, m, *opts.PayloadOptions) }
 	if opts.FailureOptions == nil {
 		return payloads()
@@ -137,8 +145,8 @@ func visitPublic(ctx context.Context, opts AdminVisitOptions, m proto.Message) e
 }
 
 // visitEventBlob visits the payloads in a blob of serialized history events and
-// writes the reserialized events back into the same blob. It always
-// reserializes: deciding whether anything changed would mean trusting the
+// writes the reserialized events back into the same blob. For ordinary runs
+// it always reserializes: deciding whether anything changed would mean trusting the
 // visitor never to edit a payload in place, and getting that wrong would leave
 // plaintext in the blob. A blob that cannot be decoded is an error rather than
 // something to pass along unread.
@@ -147,26 +155,26 @@ func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.Da
 		return nil
 	}
 
-	events, err := serializer.DeserializeEvents(blob)
+	events, repaired, err := decodeEventBlob(blob)
 	if err != nil {
-		if !s2scommon.IsInvalidUTF8Error(err) {
-			return fmt.Errorf("failed to deserialize history events: %w", err)
-		}
-		repaired, changed, rerr := tryRepairInvalidUTF8InBlob(blob)
-		if rerr != nil {
-			return fmt.Errorf("failed to repair invalid utf-8 in history events: %w", rerr)
-		}
-		// The repair only sees fields the 1.22 protos know about. When it finds
-		// nothing to fix it returns no events, and carrying on would write an
-		// empty blob over the original.
-		if !changed || repaired == nil {
-			return fmt.Errorf("failed to deserialize history events: %w", err)
-		}
-		events = repaired
+		return err
 	}
 
-	if err := visitPublic(ctx, opts, &history.History{Events: events}); err != nil {
+	var start *history.HistoryEvent
+	if len(events) != 0 && events[0].GetEventId() == 1 {
+		start = events[0]
+	}
+	preserve, err := preserveExecution(ctx, opts, start)
+	if err != nil {
 		return err
+	}
+	if preserve && !repaired {
+		return nil
+	}
+	if !preserve {
+		if err := visitPublic(ctx, opts, &history.History{Events: events}); err != nil {
+			return err
+		}
 	}
 
 	out, err := serializer.SerializeEvents(events)
@@ -177,6 +185,30 @@ func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.Da
 	blob.EncodingType = out.GetEncodingType()
 	blob.Data = out.GetData()
 	return nil
+}
+
+// decodeEventBlob shares legacy UTF-8 handling with new-run identity resolution.
+func decodeEventBlob(blob *common.DataBlob) ([]*history.HistoryEvent, bool, error) {
+	if len(blob.GetData()) == 0 {
+		return nil, false, nil
+	}
+	events, err := serializer.DeserializeEvents(blob)
+	if err == nil {
+		return events, false, nil
+	}
+	if !s2scommon.IsInvalidUTF8Error(err) {
+		return nil, false, fmt.Errorf("failed to deserialize history events: %w", err)
+	}
+	repaired, changed, repairErr := tryRepairInvalidUTF8InBlob(blob)
+	if repairErr != nil {
+		return nil, false, fmt.Errorf("failed to repair invalid utf-8 in history events: %w", repairErr)
+	}
+	// The repair only knows the 1.22 protos. An empty repair must never
+	// overwrite the original blob.
+	if !changed || repaired == nil {
+		return nil, false, fmt.Errorf("failed to deserialize history events: %w", err)
+	}
+	return repaired, true, nil
 }
 
 // taskInfoByCategory returns an empty message of the type a serialized history

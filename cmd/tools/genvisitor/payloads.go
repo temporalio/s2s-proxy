@@ -194,7 +194,11 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 		}
 		return call
 	})
-	e.AddScopedHandler(c.isEventBlob, true, func(v string, _ VisitPath) string {
+	e.AddScopedHandler(c.isEventBlob, true, func(v string, path VisitPath) string {
+		field, _ := path[len(path)-1].AsField()
+		if field.FullName() == "temporal.server.api.replication.v1.HistoryTaskAttributes.new_run_events" {
+			return returnOnErr(fmt.Sprintf("visitHistoryNewRun(ctx, opts, %s)", v))
+		}
 		return returnOnErr(fmt.Sprintf("visitEventBlob(ctx, opts, %s)", v))
 	})
 	// Opaque data is never sealed, so it needs no namespace.
@@ -210,7 +214,7 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 		return returnOnErr(fmt.Sprintf("%s(ctx, opts, %q, %s)", tables.Helpers[md.FullName()].Name, path.String(), v))
 	})
 	e.SetCheck(c.check)
-	e.SetScope(c.namespaceScope)
+	e.SetScope(c.messageScope)
 
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
 		if mt.Descriptor().ParentFile().Package() == adminServicePackage {
@@ -345,6 +349,33 @@ func (c *payloadClassifier) isHelper(vt VisitType, _ VisitPath) bool {
 		return true
 	}
 	return false
+}
+
+// messageScope supplies execution identity only at typed replication boundaries.
+func (c *payloadClassifier) messageScope(v string, md protoreflect.MessageDescriptor) string {
+	const replication = "temporal.server.api.replication.v1."
+	const persistence = "temporal.server.api.persistence.v1."
+	var scope string
+	switch md.FullName() {
+	case replication + "HistoryTaskAttributes":
+		scope = fmt.Sprintf("withHistoryExecution(ctx, opts, %s)", v)
+	case replication + "BackfillHistoryTaskAttributes",
+		replication + "SyncActivityTaskAttributes",
+		replication + "SyncVersionedTransitionTaskAttributes":
+		scope = fmt.Sprintf("withExecutionScope(ctx, opts, %[1]s.GetNamespaceId(), %[1]s.GetWorkflowId(), %[1]s.GetRunId())", v)
+	case persistence + "WorkflowMutableState", persistence + "WorkflowMutableStateMutation":
+		scope = fmt.Sprintf("withStateExecution(ctx, opts, %[1]s.GetExecutionInfo().GetNamespaceId(), %[1]s.GetExecutionInfo().GetWorkflowId(), %[1]s.GetExecutionState().GetRunId())", v)
+	case replication + "NewRunInfo":
+		scope = fmt.Sprintf("withNewRunScope(ctx, opts, %s.GetRunId())", v)
+	}
+	namespace := c.namespaceScope(v, md)
+	if scope == "" {
+		return namespace
+	}
+	if namespace == "" {
+		return "ctx := " + scope
+	}
+	return namespace + "\nctx = " + scope
 }
 
 // namespaceScope returns the code that puts the namespace ID a message of type

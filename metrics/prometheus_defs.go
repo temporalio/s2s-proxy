@@ -87,6 +87,8 @@ var (
 	EncryptionOpaquePassed         = DefaultCounterVec("enc_opaque_passthrough_total", "Total opaque fields sent to the peer unsealed because allowOpaquePlaintext is set, labeled by kind", "kind")
 	EncryptionOpaqueRejected       = DefaultCounterVec("enc_opaque_rejected_total", "Total admin messages refused because they carried opaque data that cannot be sealed, labeled by kind", "kind")
 	EncryptionAdminVisitFailures   = DefaultCounterVec("enc_admin_visit_failures_total", "Total admin calls and streams failed because a message could not be sealed or opened, whatever the cause, labeled by method", "method")
+	EncryptionExecutionExemptions  = DefaultCounterVec("enc_system_execution_exemptions_total", "System execution scopes preserved on replication replies", "family")
+	EncryptionExecutionLookups     = DefaultCounterVec("enc_execution_start_lookups_total", "Local execution start lookups for replication sealing", "outcome")
 
 	// Translation interceptor
 
@@ -176,6 +178,8 @@ func init() {
 		EncryptionOpaquePassed,
 		EncryptionOpaqueRejected,
 		EncryptionAdminVisitFailures,
+		EncryptionExecutionExemptions,
+		EncryptionExecutionLookups,
 	)
 
 	prometheus.MustRegister(TranslationCount)

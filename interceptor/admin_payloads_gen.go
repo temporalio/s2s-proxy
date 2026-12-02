@@ -25,6 +25,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 		y1 := root.GetCacheMutableState()
 		{
 			ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
+			ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
 			for _, val1 := range y1.GetActivityInfos() {
 				y2 := val1.GetLastHeartbeatDetails()
 				if err := visitMessage(ctx, opts, y2); err != nil {
@@ -102,6 +103,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 		y2 := root.GetDatabaseMutableState()
 		{
 			ctx := withNamespaceID(ctx, y2.GetExecutionInfo().GetNamespaceId())
+			ctx = withStateExecution(ctx, opts, y2.GetExecutionInfo().GetNamespaceId(), y2.GetExecutionInfo().GetWorkflowId(), y2.GetExecutionState().GetRunId())
 			for _, val1 := range y2.GetActivityInfos() {
 				y3 := val1.GetLastHeartbeatDetails()
 				if err := visitMessage(ctx, opts, y3); err != nil {
@@ -183,21 +185,26 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.BackfillHistoryTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					for _, item2 := range x1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
 							return err
 						}
 					}
 					y1 := x1.GetNewRunInfo()
-					y2 := y1.GetEventBatch()
-					if err := visitEventBlob(ctx, opts, y2); err != nil {
-						return err
+					{
+						ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+						y2 := y1.GetEventBatch()
+						if err := visitEventBlob(ctx, opts, y2); err != nil {
+							return err
+						}
 					}
 				}
 			case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 				x1 := oneof.HistoryTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withHistoryExecution(ctx, opts, x1)
 					y1 := x1.GetEvents()
 					if err := visitEventBlob(ctx, opts, y1); err != nil {
 						return err
@@ -208,7 +215,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 					y2 := x1.GetNewRunEvents()
-					if err := visitEventBlob(ctx, opts, y2); err != nil {
+					if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
 						return err
 					}
 				}
@@ -216,6 +223,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncActivityTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					y1 := x1.GetDetails()
 					if err := visitMessage(ctx, opts, y1); err != nil {
 						return err
@@ -238,6 +246,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncVersionedTransitionTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					y1 := x1.GetVersionedTransitionArtifact()
 					for _, item2 := range y1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -245,40 +254,44 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 					y2 := y1.GetNewRunInfo()
-					y3 := y2.GetEventBatch()
-					if err := visitEventBlob(ctx, opts, y3); err != nil {
-						return err
+					{
+						ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+						y3 := y2.GetEventBatch()
+						if err := visitEventBlob(ctx, opts, y3); err != nil {
+							return err
+						}
 					}
 					switch oneof := y1.GetStateAttributes().(type) {
 					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes:
 						x2 := oneof.SyncWorkflowStateMutationAttributes
-						y4 := x2.GetStateMutation()
+						y3 := x2.GetStateMutation()
 						{
-							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							y5 := y4.GetExecutionInfo()
+							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							y4 := y3.GetExecutionInfo()
 							{
-								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-								for _, val1 := range y5.GetMemo() {
+								ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+								for _, val1 := range y4.GetMemo() {
 									if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 										return err
 									}
 								}
-								for _, val2 := range y5.GetSearchAttributes() {
+								for _, val2 := range y4.GetSearchAttributes() {
 									if !opts.PayloadOptions.SkipSearchAttributes {
 										if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 											return err
 										}
 									}
 								}
-								for _, item3 := range y5.GetStateMachineTimers() {
+								for _, item3 := range y4.GetStateMachineTimers() {
 									for _, item4 := range item3.GetInfos() {
-										y6 := item4.GetData()
-										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+										y5 := item4.GetData()
+										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 											return err
 										}
 									}
 								}
-								for _, val3 := range y5.GetSubStateMachinesByType() {
+								for _, val3 := range y4.GetSubStateMachinesByType() {
 									for _, val4 := range val3.GetMachinesById() {
 										if err := visitStateMachineNode(ctx, opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val4); err != nil {
 											return err
@@ -286,56 +299,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									}
 								}
 							}
-							for _, val1 := range y4.GetUpdatedActivityInfos() {
-								y6 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y6); err != nil {
-									return err
-								}
-								y7 := val1.GetRetryLastFailure()
-								if err := visitMessage(ctx, opts, y7); err != nil {
-									return err
-								}
-							}
-							for _, val2 := range y4.GetUpdatedChasmNodes() {
-								y6 := val2.GetData()
-								if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
-									return err
-								}
-								y7 := val2.GetMetadata()
-								switch oneof := y7.GetAttributes().(type) {
-								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
-									x3 := oneof.ComponentAttributes
-									for _, item3 := range x3.GetPureTasks() {
-										y8 := item3.GetData()
-										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-											return err
-										}
-									}
-									for _, item4 := range x3.GetSideEffectTasks() {
-										y8 := item4.GetData()
-										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-											return err
-										}
-									}
-									y8 := x3.GetUserMetadata()
-									if err := visitMessage(ctx, opts, y8); err != nil {
-										return err
-									}
-								}
-							}
-							for _, item3 := range y4.GetUpdatedSubStateMachines() {
-								y6 := item3.GetData()
-								if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y6); err != nil {
-									return err
-								}
-							}
-						}
-					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
-						x2 := oneof.SyncWorkflowStateSnapshotAttributes
-						y4 := x2.GetState()
-						{
-							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							for _, val1 := range y4.GetActivityInfos() {
+							for _, val1 := range y3.GetUpdatedActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y5); err != nil {
 									return err
@@ -345,29 +309,24 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									return err
 								}
 							}
-							for _, item3 := range y4.GetBufferedEvents() {
-								if err := visitMessage(ctx, opts, item3); err != nil {
-									return err
-								}
-							}
-							for _, val2 := range y4.GetChasmNodes() {
+							for _, val2 := range y3.GetUpdatedChasmNodes() {
 								y5 := val2.GetData()
-								if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
+								if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
 									return err
 								}
 								y6 := val2.GetMetadata()
 								switch oneof := y6.GetAttributes().(type) {
 								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
 									x3 := oneof.ComponentAttributes
-									for _, item4 := range x3.GetPureTasks() {
-										y7 := item4.GetData()
-										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+									for _, item3 := range x3.GetPureTasks() {
+										y7 := item3.GetData()
+										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 											return err
 										}
 									}
-									for _, item5 := range x3.GetSideEffectTasks() {
-										y7 := item5.GetData()
-										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+									for _, item4 := range x3.GetSideEffectTasks() {
+										y7 := item4.GetData()
+										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 											return err
 										}
 									}
@@ -377,30 +336,85 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									}
 								}
 							}
-							y5 := y4.GetExecutionInfo()
+							for _, item3 := range y3.GetUpdatedSubStateMachines() {
+								y5 := item3.GetData()
+								if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y5); err != nil {
+									return err
+								}
+							}
+						}
+					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
+						x2 := oneof.SyncWorkflowStateSnapshotAttributes
+						y3 := x2.GetState()
+						{
+							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							for _, val1 := range y3.GetActivityInfos() {
+								y4 := val1.GetLastHeartbeatDetails()
+								if err := visitMessage(ctx, opts, y4); err != nil {
+									return err
+								}
+								y5 := val1.GetRetryLastFailure()
+								if err := visitMessage(ctx, opts, y5); err != nil {
+									return err
+								}
+							}
+							for _, item3 := range y3.GetBufferedEvents() {
+								if err := visitMessage(ctx, opts, item3); err != nil {
+									return err
+								}
+							}
+							for _, val2 := range y3.GetChasmNodes() {
+								y4 := val2.GetData()
+								if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y4.GetData()); err != nil {
+									return err
+								}
+								y5 := val2.GetMetadata()
+								switch oneof := y5.GetAttributes().(type) {
+								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
+									x3 := oneof.ComponentAttributes
+									for _, item4 := range x3.GetPureTasks() {
+										y6 := item4.GetData()
+										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+											return err
+										}
+									}
+									for _, item5 := range x3.GetSideEffectTasks() {
+										y6 := item5.GetData()
+										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+											return err
+										}
+									}
+									y6 := x3.GetUserMetadata()
+									if err := visitMessage(ctx, opts, y6); err != nil {
+										return err
+									}
+								}
+							}
+							y4 := y3.GetExecutionInfo()
 							{
-								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-								for _, val3 := range y5.GetMemo() {
+								ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+								for _, val3 := range y4.GetMemo() {
 									if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 										return err
 									}
 								}
-								for _, val4 := range y5.GetSearchAttributes() {
+								for _, val4 := range y4.GetSearchAttributes() {
 									if !opts.PayloadOptions.SkipSearchAttributes {
 										if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 											return err
 										}
 									}
 								}
-								for _, item4 := range y5.GetStateMachineTimers() {
+								for _, item4 := range y4.GetStateMachineTimers() {
 									for _, item5 := range item4.GetInfos() {
-										y6 := item5.GetData()
-										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+										y5 := item5.GetData()
+										if err := visitOpaque(opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 											return err
 										}
 									}
 								}
-								for _, val5 := range y5.GetSubStateMachinesByType() {
+								for _, val5 := range y4.GetSubStateMachinesByType() {
 									for _, val6 := range val5.GetMachinesById() {
 										if err := visitStateMachineNode(ctx, opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val6); err != nil {
 											return err
@@ -416,6 +430,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				y1 := x1.GetWorkflowState()
 				{
 					ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
+					ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y2); err != nil {
@@ -503,21 +518,26 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.BackfillHistoryTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					for _, item2 := range x1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
 							return err
 						}
 					}
 					y1 := x1.GetNewRunInfo()
-					y2 := y1.GetEventBatch()
-					if err := visitEventBlob(ctx, opts, y2); err != nil {
-						return err
+					{
+						ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+						y2 := y1.GetEventBatch()
+						if err := visitEventBlob(ctx, opts, y2); err != nil {
+							return err
+						}
 					}
 				}
 			case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 				x1 := oneof.HistoryTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withHistoryExecution(ctx, opts, x1)
 					y1 := x1.GetEvents()
 					if err := visitEventBlob(ctx, opts, y1); err != nil {
 						return err
@@ -528,7 +548,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 					y2 := x1.GetNewRunEvents()
-					if err := visitEventBlob(ctx, opts, y2); err != nil {
+					if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
 						return err
 					}
 				}
@@ -536,6 +556,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncActivityTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					y1 := x1.GetDetails()
 					if err := visitMessage(ctx, opts, y1); err != nil {
 						return err
@@ -558,6 +579,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncVersionedTransitionTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					y1 := x1.GetVersionedTransitionArtifact()
 					for _, item2 := range y1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -565,40 +587,44 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 					y2 := y1.GetNewRunInfo()
-					y3 := y2.GetEventBatch()
-					if err := visitEventBlob(ctx, opts, y3); err != nil {
-						return err
+					{
+						ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+						y3 := y2.GetEventBatch()
+						if err := visitEventBlob(ctx, opts, y3); err != nil {
+							return err
+						}
 					}
 					switch oneof := y1.GetStateAttributes().(type) {
 					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes:
 						x2 := oneof.SyncWorkflowStateMutationAttributes
-						y4 := x2.GetStateMutation()
+						y3 := x2.GetStateMutation()
 						{
-							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							y5 := y4.GetExecutionInfo()
+							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							y4 := y3.GetExecutionInfo()
 							{
-								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-								for _, val1 := range y5.GetMemo() {
+								ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+								for _, val1 := range y4.GetMemo() {
 									if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 										return err
 									}
 								}
-								for _, val2 := range y5.GetSearchAttributes() {
+								for _, val2 := range y4.GetSearchAttributes() {
 									if !opts.PayloadOptions.SkipSearchAttributes {
 										if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 											return err
 										}
 									}
 								}
-								for _, item3 := range y5.GetStateMachineTimers() {
+								for _, item3 := range y4.GetStateMachineTimers() {
 									for _, item4 := range item3.GetInfos() {
-										y6 := item4.GetData()
-										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+										y5 := item4.GetData()
+										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 											return err
 										}
 									}
 								}
-								for _, val3 := range y5.GetSubStateMachinesByType() {
+								for _, val3 := range y4.GetSubStateMachinesByType() {
 									for _, val4 := range val3.GetMachinesById() {
 										if err := visitStateMachineNode(ctx, opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val4); err != nil {
 											return err
@@ -606,56 +632,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									}
 								}
 							}
-							for _, val1 := range y4.GetUpdatedActivityInfos() {
-								y6 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y6); err != nil {
-									return err
-								}
-								y7 := val1.GetRetryLastFailure()
-								if err := visitMessage(ctx, opts, y7); err != nil {
-									return err
-								}
-							}
-							for _, val2 := range y4.GetUpdatedChasmNodes() {
-								y6 := val2.GetData()
-								if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
-									return err
-								}
-								y7 := val2.GetMetadata()
-								switch oneof := y7.GetAttributes().(type) {
-								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
-									x3 := oneof.ComponentAttributes
-									for _, item3 := range x3.GetPureTasks() {
-										y8 := item3.GetData()
-										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-											return err
-										}
-									}
-									for _, item4 := range x3.GetSideEffectTasks() {
-										y8 := item4.GetData()
-										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-											return err
-										}
-									}
-									y8 := x3.GetUserMetadata()
-									if err := visitMessage(ctx, opts, y8); err != nil {
-										return err
-									}
-								}
-							}
-							for _, item3 := range y4.GetUpdatedSubStateMachines() {
-								y6 := item3.GetData()
-								if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y6); err != nil {
-									return err
-								}
-							}
-						}
-					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
-						x2 := oneof.SyncWorkflowStateSnapshotAttributes
-						y4 := x2.GetState()
-						{
-							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							for _, val1 := range y4.GetActivityInfos() {
+							for _, val1 := range y3.GetUpdatedActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y5); err != nil {
 									return err
@@ -665,29 +642,24 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									return err
 								}
 							}
-							for _, item3 := range y4.GetBufferedEvents() {
-								if err := visitMessage(ctx, opts, item3); err != nil {
-									return err
-								}
-							}
-							for _, val2 := range y4.GetChasmNodes() {
+							for _, val2 := range y3.GetUpdatedChasmNodes() {
 								y5 := val2.GetData()
-								if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
+								if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
 									return err
 								}
 								y6 := val2.GetMetadata()
 								switch oneof := y6.GetAttributes().(type) {
 								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
 									x3 := oneof.ComponentAttributes
-									for _, item4 := range x3.GetPureTasks() {
-										y7 := item4.GetData()
-										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+									for _, item3 := range x3.GetPureTasks() {
+										y7 := item3.GetData()
+										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 											return err
 										}
 									}
-									for _, item5 := range x3.GetSideEffectTasks() {
-										y7 := item5.GetData()
-										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+									for _, item4 := range x3.GetSideEffectTasks() {
+										y7 := item4.GetData()
+										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 											return err
 										}
 									}
@@ -697,30 +669,85 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									}
 								}
 							}
-							y5 := y4.GetExecutionInfo()
+							for _, item3 := range y3.GetUpdatedSubStateMachines() {
+								y5 := item3.GetData()
+								if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y5); err != nil {
+									return err
+								}
+							}
+						}
+					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
+						x2 := oneof.SyncWorkflowStateSnapshotAttributes
+						y3 := x2.GetState()
+						{
+							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							for _, val1 := range y3.GetActivityInfos() {
+								y4 := val1.GetLastHeartbeatDetails()
+								if err := visitMessage(ctx, opts, y4); err != nil {
+									return err
+								}
+								y5 := val1.GetRetryLastFailure()
+								if err := visitMessage(ctx, opts, y5); err != nil {
+									return err
+								}
+							}
+							for _, item3 := range y3.GetBufferedEvents() {
+								if err := visitMessage(ctx, opts, item3); err != nil {
+									return err
+								}
+							}
+							for _, val2 := range y3.GetChasmNodes() {
+								y4 := val2.GetData()
+								if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y4.GetData()); err != nil {
+									return err
+								}
+								y5 := val2.GetMetadata()
+								switch oneof := y5.GetAttributes().(type) {
+								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
+									x3 := oneof.ComponentAttributes
+									for _, item4 := range x3.GetPureTasks() {
+										y6 := item4.GetData()
+										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+											return err
+										}
+									}
+									for _, item5 := range x3.GetSideEffectTasks() {
+										y6 := item5.GetData()
+										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+											return err
+										}
+									}
+									y6 := x3.GetUserMetadata()
+									if err := visitMessage(ctx, opts, y6); err != nil {
+										return err
+									}
+								}
+							}
+							y4 := y3.GetExecutionInfo()
 							{
-								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-								for _, val3 := range y5.GetMemo() {
+								ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+								for _, val3 := range y4.GetMemo() {
 									if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 										return err
 									}
 								}
-								for _, val4 := range y5.GetSearchAttributes() {
+								for _, val4 := range y4.GetSearchAttributes() {
 									if !opts.PayloadOptions.SkipSearchAttributes {
 										if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 											return err
 										}
 									}
 								}
-								for _, item4 := range y5.GetStateMachineTimers() {
+								for _, item4 := range y4.GetStateMachineTimers() {
 									for _, item5 := range item4.GetInfos() {
-										y6 := item5.GetData()
-										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+										y5 := item5.GetData()
+										if err := visitOpaque(opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 											return err
 										}
 									}
 								}
-								for _, val5 := range y5.GetSubStateMachinesByType() {
+								for _, val5 := range y4.GetSubStateMachinesByType() {
 									for _, val6 := range val5.GetMachinesById() {
 										if err := visitStateMachineNode(ctx, opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val6); err != nil {
 											return err
@@ -736,6 +763,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				y1 := x1.GetWorkflowState()
 				{
 					ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
+					ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y2); err != nil {
@@ -832,21 +860,26 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.BackfillHistoryTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					for _, item2 := range x1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
 							return err
 						}
 					}
 					y2 := x1.GetNewRunInfo()
-					y3 := y2.GetEventBatch()
-					if err := visitEventBlob(ctx, opts, y3); err != nil {
-						return err
+					{
+						ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+						y3 := y2.GetEventBatch()
+						if err := visitEventBlob(ctx, opts, y3); err != nil {
+							return err
+						}
 					}
 				}
 			case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 				x1 := oneof.HistoryTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withHistoryExecution(ctx, opts, x1)
 					y2 := x1.GetEvents()
 					if err := visitEventBlob(ctx, opts, y2); err != nil {
 						return err
@@ -857,7 +890,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 					y3 := x1.GetNewRunEvents()
-					if err := visitEventBlob(ctx, opts, y3); err != nil {
+					if err := visitHistoryNewRun(ctx, opts, y3); err != nil {
 						return err
 					}
 				}
@@ -865,6 +898,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncActivityTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					y2 := x1.GetDetails()
 					if err := visitMessage(ctx, opts, y2); err != nil {
 						return err
@@ -887,6 +921,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncVersionedTransitionTaskAttributes
 				{
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 					y2 := x1.GetVersionedTransitionArtifact()
 					for _, item2 := range y2.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -894,40 +929,44 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 					y3 := y2.GetNewRunInfo()
-					y4 := y3.GetEventBatch()
-					if err := visitEventBlob(ctx, opts, y4); err != nil {
-						return err
+					{
+						ctx := withNewRunScope(ctx, opts, y3.GetRunId())
+						y4 := y3.GetEventBatch()
+						if err := visitEventBlob(ctx, opts, y4); err != nil {
+							return err
+						}
 					}
 					switch oneof := y2.GetStateAttributes().(type) {
 					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes:
 						x2 := oneof.SyncWorkflowStateMutationAttributes
-						y5 := x2.GetStateMutation()
+						y4 := x2.GetStateMutation()
 						{
-							ctx := withNamespaceID(ctx, y5.GetExecutionInfo().GetNamespaceId())
-							y6 := y5.GetExecutionInfo()
+							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
+							ctx = withStateExecution(ctx, opts, y4.GetExecutionInfo().GetNamespaceId(), y4.GetExecutionInfo().GetWorkflowId(), y4.GetExecutionState().GetRunId())
+							y5 := y4.GetExecutionInfo()
 							{
-								ctx := withNamespaceID(ctx, y6.GetNamespaceId())
-								for _, val1 := range y6.GetMemo() {
+								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
+								for _, val1 := range y5.GetMemo() {
 									if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 										return err
 									}
 								}
-								for _, val2 := range y6.GetSearchAttributes() {
+								for _, val2 := range y5.GetSearchAttributes() {
 									if !opts.PayloadOptions.SkipSearchAttributes {
 										if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 											return err
 										}
 									}
 								}
-								for _, item3 := range y6.GetStateMachineTimers() {
+								for _, item3 := range y5.GetStateMachineTimers() {
 									for _, item4 := range item3.GetInfos() {
-										y7 := item4.GetData()
-										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y7); err != nil {
+										y6 := item4.GetData()
+										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
 											return err
 										}
 									}
 								}
-								for _, val3 := range y6.GetSubStateMachinesByType() {
+								for _, val3 := range y5.GetSubStateMachinesByType() {
 									for _, val4 := range val3.GetMachinesById() {
 										if err := visitStateMachineNode(ctx, opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val4); err != nil {
 											return err
@@ -935,56 +974,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									}
 								}
 							}
-							for _, val1 := range y5.GetUpdatedActivityInfos() {
-								y7 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y7); err != nil {
-									return err
-								}
-								y8 := val1.GetRetryLastFailure()
-								if err := visitMessage(ctx, opts, y8); err != nil {
-									return err
-								}
-							}
-							for _, val2 := range y5.GetUpdatedChasmNodes() {
-								y7 := val2.GetData()
-								if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y7.GetData()); err != nil {
-									return err
-								}
-								y8 := val2.GetMetadata()
-								switch oneof := y8.GetAttributes().(type) {
-								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
-									x3 := oneof.ComponentAttributes
-									for _, item3 := range x3.GetPureTasks() {
-										y9 := item3.GetData()
-										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y9.GetData()); err != nil {
-											return err
-										}
-									}
-									for _, item4 := range x3.GetSideEffectTasks() {
-										y9 := item4.GetData()
-										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y9.GetData()); err != nil {
-											return err
-										}
-									}
-									y9 := x3.GetUserMetadata()
-									if err := visitMessage(ctx, opts, y9); err != nil {
-										return err
-									}
-								}
-							}
-							for _, item3 := range y5.GetUpdatedSubStateMachines() {
-								y7 := item3.GetData()
-								if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y7); err != nil {
-									return err
-								}
-							}
-						}
-					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
-						x2 := oneof.SyncWorkflowStateSnapshotAttributes
-						y5 := x2.GetState()
-						{
-							ctx := withNamespaceID(ctx, y5.GetExecutionInfo().GetNamespaceId())
-							for _, val1 := range y5.GetActivityInfos() {
+							for _, val1 := range y4.GetUpdatedActivityInfos() {
 								y6 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y6); err != nil {
 									return err
@@ -994,29 +984,24 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									return err
 								}
 							}
-							for _, item3 := range y5.GetBufferedEvents() {
-								if err := visitMessage(ctx, opts, item3); err != nil {
-									return err
-								}
-							}
-							for _, val2 := range y5.GetChasmNodes() {
+							for _, val2 := range y4.GetUpdatedChasmNodes() {
 								y6 := val2.GetData()
-								if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
+								if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
 									return err
 								}
 								y7 := val2.GetMetadata()
 								switch oneof := y7.GetAttributes().(type) {
 								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
 									x3 := oneof.ComponentAttributes
-									for _, item4 := range x3.GetPureTasks() {
-										y8 := item4.GetData()
-										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
+									for _, item3 := range x3.GetPureTasks() {
+										y8 := item3.GetData()
+										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
 											return err
 										}
 									}
-									for _, item5 := range x3.GetSideEffectTasks() {
-										y8 := item5.GetData()
-										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
+									for _, item4 := range x3.GetSideEffectTasks() {
+										y8 := item4.GetData()
+										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
 											return err
 										}
 									}
@@ -1026,30 +1011,85 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 									}
 								}
 							}
-							y6 := y5.GetExecutionInfo()
+							for _, item3 := range y4.GetUpdatedSubStateMachines() {
+								y6 := item3.GetData()
+								if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y6); err != nil {
+									return err
+								}
+							}
+						}
+					case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
+						x2 := oneof.SyncWorkflowStateSnapshotAttributes
+						y4 := x2.GetState()
+						{
+							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
+							ctx = withStateExecution(ctx, opts, y4.GetExecutionInfo().GetNamespaceId(), y4.GetExecutionInfo().GetWorkflowId(), y4.GetExecutionState().GetRunId())
+							for _, val1 := range y4.GetActivityInfos() {
+								y5 := val1.GetLastHeartbeatDetails()
+								if err := visitMessage(ctx, opts, y5); err != nil {
+									return err
+								}
+								y6 := val1.GetRetryLastFailure()
+								if err := visitMessage(ctx, opts, y6); err != nil {
+									return err
+								}
+							}
+							for _, item3 := range y4.GetBufferedEvents() {
+								if err := visitMessage(ctx, opts, item3); err != nil {
+									return err
+								}
+							}
+							for _, val2 := range y4.GetChasmNodes() {
+								y5 := val2.GetData()
+								if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
+									return err
+								}
+								y6 := val2.GetMetadata()
+								switch oneof := y6.GetAttributes().(type) {
+								case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
+									x3 := oneof.ComponentAttributes
+									for _, item4 := range x3.GetPureTasks() {
+										y7 := item4.GetData()
+										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+											return err
+										}
+									}
+									for _, item5 := range x3.GetSideEffectTasks() {
+										y7 := item5.GetData()
+										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+											return err
+										}
+									}
+									y7 := x3.GetUserMetadata()
+									if err := visitMessage(ctx, opts, y7); err != nil {
+										return err
+									}
+								}
+							}
+							y5 := y4.GetExecutionInfo()
 							{
-								ctx := withNamespaceID(ctx, y6.GetNamespaceId())
-								for _, val3 := range y6.GetMemo() {
+								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
+								for _, val3 := range y5.GetMemo() {
 									if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 										return err
 									}
 								}
-								for _, val4 := range y6.GetSearchAttributes() {
+								for _, val4 := range y5.GetSearchAttributes() {
 									if !opts.PayloadOptions.SkipSearchAttributes {
 										if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 											return err
 										}
 									}
 								}
-								for _, item4 := range y6.GetStateMachineTimers() {
+								for _, item4 := range y5.GetStateMachineTimers() {
 									for _, item5 := range item4.GetInfos() {
-										y7 := item5.GetData()
-										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y7); err != nil {
+										y6 := item5.GetData()
+										if err := visitOpaque(opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
 											return err
 										}
 									}
 								}
-								for _, val5 := range y6.GetSubStateMachinesByType() {
+								for _, val5 := range y5.GetSubStateMachinesByType() {
 									for _, val6 := range val5.GetMachinesById() {
 										if err := visitStateMachineNode(ctx, opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val6); err != nil {
 											return err
@@ -1065,6 +1105,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				y2 := x1.GetWorkflowState()
 				{
 					ctx := withNamespaceID(ctx, y2.GetExecutionInfo().GetNamespaceId())
+					ctx = withStateExecution(ctx, opts, y2.GetExecutionInfo().GetNamespaceId(), y2.GetExecutionInfo().GetWorkflowId(), y2.GetExecutionState().GetRunId())
 					for _, val1 := range y2.GetActivityInfos() {
 						y3 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y3); err != nil {
@@ -1153,21 +1194,26 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x1 := oneof.BackfillHistoryTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+						ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 						for _, item2 := range x1.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
 								return err
 							}
 						}
 						y1 := x1.GetNewRunInfo()
-						y2 := y1.GetEventBatch()
-						if err := visitEventBlob(ctx, opts, y2); err != nil {
-							return err
+						{
+							ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+							y2 := y1.GetEventBatch()
+							if err := visitEventBlob(ctx, opts, y2); err != nil {
+								return err
+							}
 						}
 					}
 				case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 					x1 := oneof.HistoryTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+						ctx = withHistoryExecution(ctx, opts, x1)
 						y1 := x1.GetEvents()
 						if err := visitEventBlob(ctx, opts, y1); err != nil {
 							return err
@@ -1178,7 +1224,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 						}
 						y2 := x1.GetNewRunEvents()
-						if err := visitEventBlob(ctx, opts, y2); err != nil {
+						if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
 							return err
 						}
 					}
@@ -1186,6 +1232,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x1 := oneof.SyncActivityTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+						ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 						y1 := x1.GetDetails()
 						if err := visitMessage(ctx, opts, y1); err != nil {
 							return err
@@ -1208,6 +1255,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x1 := oneof.SyncVersionedTransitionTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
+						ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
 						y1 := x1.GetVersionedTransitionArtifact()
 						for _, item2 := range y1.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -1215,40 +1263,44 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 						}
 						y2 := y1.GetNewRunInfo()
-						y3 := y2.GetEventBatch()
-						if err := visitEventBlob(ctx, opts, y3); err != nil {
-							return err
+						{
+							ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+							y3 := y2.GetEventBatch()
+							if err := visitEventBlob(ctx, opts, y3); err != nil {
+								return err
+							}
 						}
 						switch oneof := y1.GetStateAttributes().(type) {
 						case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes:
 							x2 := oneof.SyncWorkflowStateMutationAttributes
-							y4 := x2.GetStateMutation()
+							y3 := x2.GetStateMutation()
 							{
-								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								y5 := y4.GetExecutionInfo()
+								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								y4 := y3.GetExecutionInfo()
 								{
-									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-									for _, val2 := range y5.GetMemo() {
+									ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+									for _, val2 := range y4.GetMemo() {
 										if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 											return err
 										}
 									}
-									for _, val3 := range y5.GetSearchAttributes() {
+									for _, val3 := range y4.GetSearchAttributes() {
 										if !opts.PayloadOptions.SkipSearchAttributes {
 											if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 												return err
 											}
 										}
 									}
-									for _, item3 := range y5.GetStateMachineTimers() {
+									for _, item3 := range y4.GetStateMachineTimers() {
 										for _, item4 := range item3.GetInfos() {
-											y6 := item4.GetData()
-											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+											y5 := item4.GetData()
+											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 												return err
 											}
 										}
 									}
-									for _, val4 := range y5.GetSubStateMachinesByType() {
+									for _, val4 := range y4.GetSubStateMachinesByType() {
 										for _, val5 := range val4.GetMachinesById() {
 											if err := visitStateMachineNode(ctx, opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val5); err != nil {
 												return err
@@ -1256,56 +1308,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 										}
 									}
 								}
-								for _, val2 := range y4.GetUpdatedActivityInfos() {
-									y6 := val2.GetLastHeartbeatDetails()
-									if err := visitMessage(ctx, opts, y6); err != nil {
-										return err
-									}
-									y7 := val2.GetRetryLastFailure()
-									if err := visitMessage(ctx, opts, y7); err != nil {
-										return err
-									}
-								}
-								for _, val3 := range y4.GetUpdatedChasmNodes() {
-									y6 := val3.GetData()
-									if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
-										return err
-									}
-									y7 := val3.GetMetadata()
-									switch oneof := y7.GetAttributes().(type) {
-									case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
-										x3 := oneof.ComponentAttributes
-										for _, item3 := range x3.GetPureTasks() {
-											y8 := item3.GetData()
-											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-												return err
-											}
-										}
-										for _, item4 := range x3.GetSideEffectTasks() {
-											y8 := item4.GetData()
-											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-												return err
-											}
-										}
-										y8 := x3.GetUserMetadata()
-										if err := visitMessage(ctx, opts, y8); err != nil {
-											return err
-										}
-									}
-								}
-								for _, item3 := range y4.GetUpdatedSubStateMachines() {
-									y6 := item3.GetData()
-									if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y6); err != nil {
-										return err
-									}
-								}
-							}
-						case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
-							x2 := oneof.SyncWorkflowStateSnapshotAttributes
-							y4 := x2.GetState()
-							{
-								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								for _, val2 := range y4.GetActivityInfos() {
+								for _, val2 := range y3.GetUpdatedActivityInfos() {
 									y5 := val2.GetLastHeartbeatDetails()
 									if err := visitMessage(ctx, opts, y5); err != nil {
 										return err
@@ -1315,29 +1318,24 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 										return err
 									}
 								}
-								for _, item3 := range y4.GetBufferedEvents() {
-									if err := visitMessage(ctx, opts, item3); err != nil {
-										return err
-									}
-								}
-								for _, val3 := range y4.GetChasmNodes() {
+								for _, val3 := range y3.GetUpdatedChasmNodes() {
 									y5 := val3.GetData()
-									if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
+									if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
 										return err
 									}
 									y6 := val3.GetMetadata()
 									switch oneof := y6.GetAttributes().(type) {
 									case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
 										x3 := oneof.ComponentAttributes
-										for _, item4 := range x3.GetPureTasks() {
-											y7 := item4.GetData()
-											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+										for _, item3 := range x3.GetPureTasks() {
+											y7 := item3.GetData()
+											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 												return err
 											}
 										}
-										for _, item5 := range x3.GetSideEffectTasks() {
-											y7 := item5.GetData()
-											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+										for _, item4 := range x3.GetSideEffectTasks() {
+											y7 := item4.GetData()
+											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 												return err
 											}
 										}
@@ -1347,30 +1345,85 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 										}
 									}
 								}
-								y5 := y4.GetExecutionInfo()
+								for _, item3 := range y3.GetUpdatedSubStateMachines() {
+									y5 := item3.GetData()
+									if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y5); err != nil {
+										return err
+									}
+								}
+							}
+						case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
+							x2 := oneof.SyncWorkflowStateSnapshotAttributes
+							y3 := x2.GetState()
+							{
+								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								for _, val2 := range y3.GetActivityInfos() {
+									y4 := val2.GetLastHeartbeatDetails()
+									if err := visitMessage(ctx, opts, y4); err != nil {
+										return err
+									}
+									y5 := val2.GetRetryLastFailure()
+									if err := visitMessage(ctx, opts, y5); err != nil {
+										return err
+									}
+								}
+								for _, item3 := range y3.GetBufferedEvents() {
+									if err := visitMessage(ctx, opts, item3); err != nil {
+										return err
+									}
+								}
+								for _, val3 := range y3.GetChasmNodes() {
+									y4 := val3.GetData()
+									if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y4.GetData()); err != nil {
+										return err
+									}
+									y5 := val3.GetMetadata()
+									switch oneof := y5.GetAttributes().(type) {
+									case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
+										x3 := oneof.ComponentAttributes
+										for _, item4 := range x3.GetPureTasks() {
+											y6 := item4.GetData()
+											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+												return err
+											}
+										}
+										for _, item5 := range x3.GetSideEffectTasks() {
+											y6 := item5.GetData()
+											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+												return err
+											}
+										}
+										y6 := x3.GetUserMetadata()
+										if err := visitMessage(ctx, opts, y6); err != nil {
+											return err
+										}
+									}
+								}
+								y4 := y3.GetExecutionInfo()
 								{
-									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-									for _, val4 := range y5.GetMemo() {
+									ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+									for _, val4 := range y4.GetMemo() {
 										if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 											return err
 										}
 									}
-									for _, val5 := range y5.GetSearchAttributes() {
+									for _, val5 := range y4.GetSearchAttributes() {
 										if !opts.PayloadOptions.SkipSearchAttributes {
 											if err := visitPayloadInPlace(ctx, opts, val5); err != nil {
 												return err
 											}
 										}
 									}
-									for _, item4 := range y5.GetStateMachineTimers() {
+									for _, item4 := range y4.GetStateMachineTimers() {
 										for _, item5 := range item4.GetInfos() {
-											y6 := item5.GetData()
-											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+											y5 := item5.GetData()
+											if err := visitOpaque(opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 												return err
 											}
 										}
 									}
-									for _, val6 := range y5.GetSubStateMachinesByType() {
+									for _, val6 := range y4.GetSubStateMachinesByType() {
 										for _, val7 := range val6.GetMachinesById() {
 											if err := visitStateMachineNode(ctx, opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val7); err != nil {
 												return err
@@ -1386,6 +1439,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					y1 := x1.GetWorkflowState()
 					{
 						ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
+						ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
 						for _, val2 := range y1.GetActivityInfos() {
 							y2 := val2.GetLastHeartbeatDetails()
 							if err := visitMessage(ctx, opts, y2); err != nil {
@@ -1517,21 +1571,26 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x2 := oneof.BackfillHistoryTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
+						ctx = withExecutionScope(ctx, opts, x2.GetNamespaceId(), x2.GetWorkflowId(), x2.GetRunId())
 						for _, item2 := range x2.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
 								return err
 							}
 						}
 						y1 := x2.GetNewRunInfo()
-						y2 := y1.GetEventBatch()
-						if err := visitEventBlob(ctx, opts, y2); err != nil {
-							return err
+						{
+							ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+							y2 := y1.GetEventBatch()
+							if err := visitEventBlob(ctx, opts, y2); err != nil {
+								return err
+							}
 						}
 					}
 				case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 					x2 := oneof.HistoryTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
+						ctx = withHistoryExecution(ctx, opts, x2)
 						y1 := x2.GetEvents()
 						if err := visitEventBlob(ctx, opts, y1); err != nil {
 							return err
@@ -1542,7 +1601,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 						}
 						y2 := x2.GetNewRunEvents()
-						if err := visitEventBlob(ctx, opts, y2); err != nil {
+						if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
 							return err
 						}
 					}
@@ -1550,6 +1609,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x2 := oneof.SyncActivityTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
+						ctx = withExecutionScope(ctx, opts, x2.GetNamespaceId(), x2.GetWorkflowId(), x2.GetRunId())
 						y1 := x2.GetDetails()
 						if err := visitMessage(ctx, opts, y1); err != nil {
 							return err
@@ -1572,6 +1632,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x2 := oneof.SyncVersionedTransitionTaskAttributes
 					{
 						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
+						ctx = withExecutionScope(ctx, opts, x2.GetNamespaceId(), x2.GetWorkflowId(), x2.GetRunId())
 						y1 := x2.GetVersionedTransitionArtifact()
 						for _, item2 := range y1.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -1579,40 +1640,44 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 						}
 						y2 := y1.GetNewRunInfo()
-						y3 := y2.GetEventBatch()
-						if err := visitEventBlob(ctx, opts, y3); err != nil {
-							return err
+						{
+							ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+							y3 := y2.GetEventBatch()
+							if err := visitEventBlob(ctx, opts, y3); err != nil {
+								return err
+							}
 						}
 						switch oneof := y1.GetStateAttributes().(type) {
 						case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes:
 							x3 := oneof.SyncWorkflowStateMutationAttributes
-							y4 := x3.GetStateMutation()
+							y3 := x3.GetStateMutation()
 							{
-								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								y5 := y4.GetExecutionInfo()
+								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								y4 := y3.GetExecutionInfo()
 								{
-									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-									for _, val1 := range y5.GetMemo() {
+									ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+									for _, val1 := range y4.GetMemo() {
 										if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 											return err
 										}
 									}
-									for _, val2 := range y5.GetSearchAttributes() {
+									for _, val2 := range y4.GetSearchAttributes() {
 										if !opts.PayloadOptions.SkipSearchAttributes {
 											if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 												return err
 											}
 										}
 									}
-									for _, item3 := range y5.GetStateMachineTimers() {
+									for _, item3 := range y4.GetStateMachineTimers() {
 										for _, item4 := range item3.GetInfos() {
-											y6 := item4.GetData()
-											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+											y5 := item4.GetData()
+											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 												return err
 											}
 										}
 									}
-									for _, val3 := range y5.GetSubStateMachinesByType() {
+									for _, val3 := range y4.GetSubStateMachinesByType() {
 										for _, val4 := range val3.GetMachinesById() {
 											if err := visitStateMachineNode(ctx, opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val4); err != nil {
 												return err
@@ -1620,56 +1685,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 										}
 									}
 								}
-								for _, val1 := range y4.GetUpdatedActivityInfos() {
-									y6 := val1.GetLastHeartbeatDetails()
-									if err := visitMessage(ctx, opts, y6); err != nil {
-										return err
-									}
-									y7 := val1.GetRetryLastFailure()
-									if err := visitMessage(ctx, opts, y7); err != nil {
-										return err
-									}
-								}
-								for _, val2 := range y4.GetUpdatedChasmNodes() {
-									y6 := val2.GetData()
-									if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
-										return err
-									}
-									y7 := val2.GetMetadata()
-									switch oneof := y7.GetAttributes().(type) {
-									case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
-										x4 := oneof.ComponentAttributes
-										for _, item3 := range x4.GetPureTasks() {
-											y8 := item3.GetData()
-											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-												return err
-											}
-										}
-										for _, item4 := range x4.GetSideEffectTasks() {
-											y8 := item4.GetData()
-											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-												return err
-											}
-										}
-										y8 := x4.GetUserMetadata()
-										if err := visitMessage(ctx, opts, y8); err != nil {
-											return err
-										}
-									}
-								}
-								for _, item3 := range y4.GetUpdatedSubStateMachines() {
-									y6 := item3.GetData()
-									if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y6); err != nil {
-										return err
-									}
-								}
-							}
-						case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
-							x3 := oneof.SyncWorkflowStateSnapshotAttributes
-							y4 := x3.GetState()
-							{
-								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								for _, val1 := range y4.GetActivityInfos() {
+								for _, val1 := range y3.GetUpdatedActivityInfos() {
 									y5 := val1.GetLastHeartbeatDetails()
 									if err := visitMessage(ctx, opts, y5); err != nil {
 										return err
@@ -1679,29 +1695,24 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 										return err
 									}
 								}
-								for _, item3 := range y4.GetBufferedEvents() {
-									if err := visitMessage(ctx, opts, item3); err != nil {
-										return err
-									}
-								}
-								for _, val2 := range y4.GetChasmNodes() {
+								for _, val2 := range y3.GetUpdatedChasmNodes() {
 									y5 := val2.GetData()
-									if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
+									if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
 										return err
 									}
 									y6 := val2.GetMetadata()
 									switch oneof := y6.GetAttributes().(type) {
 									case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
 										x4 := oneof.ComponentAttributes
-										for _, item4 := range x4.GetPureTasks() {
-											y7 := item4.GetData()
-											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+										for _, item3 := range x4.GetPureTasks() {
+											y7 := item3.GetData()
+											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 												return err
 											}
 										}
-										for _, item5 := range x4.GetSideEffectTasks() {
-											y7 := item5.GetData()
-											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+										for _, item4 := range x4.GetSideEffectTasks() {
+											y7 := item4.GetData()
+											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 												return err
 											}
 										}
@@ -1711,30 +1722,85 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 										}
 									}
 								}
-								y5 := y4.GetExecutionInfo()
+								for _, item3 := range y3.GetUpdatedSubStateMachines() {
+									y5 := item3.GetData()
+									if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y5); err != nil {
+										return err
+									}
+								}
+							}
+						case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
+							x3 := oneof.SyncWorkflowStateSnapshotAttributes
+							y3 := x3.GetState()
+							{
+								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								for _, val1 := range y3.GetActivityInfos() {
+									y4 := val1.GetLastHeartbeatDetails()
+									if err := visitMessage(ctx, opts, y4); err != nil {
+										return err
+									}
+									y5 := val1.GetRetryLastFailure()
+									if err := visitMessage(ctx, opts, y5); err != nil {
+										return err
+									}
+								}
+								for _, item3 := range y3.GetBufferedEvents() {
+									if err := visitMessage(ctx, opts, item3); err != nil {
+										return err
+									}
+								}
+								for _, val2 := range y3.GetChasmNodes() {
+									y4 := val2.GetData()
+									if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y4.GetData()); err != nil {
+										return err
+									}
+									y5 := val2.GetMetadata()
+									switch oneof := y5.GetAttributes().(type) {
+									case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
+										x4 := oneof.ComponentAttributes
+										for _, item4 := range x4.GetPureTasks() {
+											y6 := item4.GetData()
+											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+												return err
+											}
+										}
+										for _, item5 := range x4.GetSideEffectTasks() {
+											y6 := item5.GetData()
+											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+												return err
+											}
+										}
+										y6 := x4.GetUserMetadata()
+										if err := visitMessage(ctx, opts, y6); err != nil {
+											return err
+										}
+									}
+								}
+								y4 := y3.GetExecutionInfo()
 								{
-									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-									for _, val3 := range y5.GetMemo() {
+									ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+									for _, val3 := range y4.GetMemo() {
 										if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 											return err
 										}
 									}
-									for _, val4 := range y5.GetSearchAttributes() {
+									for _, val4 := range y4.GetSearchAttributes() {
 										if !opts.PayloadOptions.SkipSearchAttributes {
 											if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 												return err
 											}
 										}
 									}
-									for _, item4 := range y5.GetStateMachineTimers() {
+									for _, item4 := range y4.GetStateMachineTimers() {
 										for _, item5 := range item4.GetInfos() {
-											y6 := item5.GetData()
-											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+											y5 := item5.GetData()
+											if err := visitOpaque(opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 												return err
 											}
 										}
 									}
-									for _, val5 := range y5.GetSubStateMachinesByType() {
+									for _, val5 := range y4.GetSubStateMachinesByType() {
 										for _, val6 := range val5.GetMachinesById() {
 											if err := visitStateMachineNode(ctx, opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncVersionedTransitionTaskAttributes/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val6); err != nil {
 												return err
@@ -1750,6 +1816,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					y1 := x2.GetWorkflowState()
 					{
 						ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
+						ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
 						for _, val1 := range y1.GetActivityInfos() {
 							y2 := val1.GetLastHeartbeatDetails()
 							if err := visitMessage(ctx, opts, y2); err != nil {
@@ -1839,40 +1906,44 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			}
 		}
 		y2 := y1.GetNewRunInfo()
-		y3 := y2.GetEventBatch()
-		if err := visitEventBlob(ctx, opts, y3); err != nil {
-			return err
+		{
+			ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+			y3 := y2.GetEventBatch()
+			if err := visitEventBlob(ctx, opts, y3); err != nil {
+				return err
+			}
 		}
 		switch oneof := y1.GetStateAttributes().(type) {
 		case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes:
 			x1 := oneof.SyncWorkflowStateMutationAttributes
-			y4 := x1.GetStateMutation()
+			y3 := x1.GetStateMutation()
 			{
-				ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-				y5 := y4.GetExecutionInfo()
+				ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+				ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+				y4 := y3.GetExecutionInfo()
 				{
-					ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-					for _, val1 := range y5.GetMemo() {
+					ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+					for _, val1 := range y4.GetMemo() {
 						if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 							return err
 						}
 					}
-					for _, val2 := range y5.GetSearchAttributes() {
+					for _, val2 := range y4.GetSearchAttributes() {
 						if !opts.PayloadOptions.SkipSearchAttributes {
 							if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 								return err
 							}
 						}
 					}
-					for _, item2 := range y5.GetStateMachineTimers() {
+					for _, item2 := range y4.GetStateMachineTimers() {
 						for _, item3 := range item2.GetInfos() {
-							y6 := item3.GetData()
-							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+							y5 := item3.GetData()
+							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 								return err
 							}
 						}
 					}
-					for _, val3 := range y5.GetSubStateMachinesByType() {
+					for _, val3 := range y4.GetSubStateMachinesByType() {
 						for _, val4 := range val3.GetMachinesById() {
 							if err := visitStateMachineNode(ctx, opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val4); err != nil {
 								return err
@@ -1880,56 +1951,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 				}
-				for _, val1 := range y4.GetUpdatedActivityInfos() {
-					y6 := val1.GetLastHeartbeatDetails()
-					if err := visitMessage(ctx, opts, y6); err != nil {
-						return err
-					}
-					y7 := val1.GetRetryLastFailure()
-					if err := visitMessage(ctx, opts, y7); err != nil {
-						return err
-					}
-				}
-				for _, val2 := range y4.GetUpdatedChasmNodes() {
-					y6 := val2.GetData()
-					if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y6.GetData()); err != nil {
-						return err
-					}
-					y7 := val2.GetMetadata()
-					switch oneof := y7.GetAttributes().(type) {
-					case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
-						x2 := oneof.ComponentAttributes
-						for _, item2 := range x2.GetPureTasks() {
-							y8 := item2.GetData()
-							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-								return err
-							}
-						}
-						for _, item3 := range x2.GetSideEffectTasks() {
-							y8 := item3.GetData()
-							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y8.GetData()); err != nil {
-								return err
-							}
-						}
-						y8 := x2.GetUserMetadata()
-						if err := visitMessage(ctx, opts, y8); err != nil {
-							return err
-						}
-					}
-				}
-				for _, item2 := range y4.GetUpdatedSubStateMachines() {
-					y6 := item2.GetData()
-					if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y6); err != nil {
-						return err
-					}
-				}
-			}
-		case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
-			x1 := oneof.SyncWorkflowStateSnapshotAttributes
-			y4 := x1.GetState()
-			{
-				ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-				for _, val1 := range y4.GetActivityInfos() {
+				for _, val1 := range y3.GetUpdatedActivityInfos() {
 					y5 := val1.GetLastHeartbeatDetails()
 					if err := visitMessage(ctx, opts, y5); err != nil {
 						return err
@@ -1939,29 +1961,24 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						return err
 					}
 				}
-				for _, item2 := range y4.GetBufferedEvents() {
-					if err := visitMessage(ctx, opts, item2); err != nil {
-						return err
-					}
-				}
-				for _, val2 := range y4.GetChasmNodes() {
+				for _, val2 := range y3.GetUpdatedChasmNodes() {
 					y5 := val2.GetData()
-					if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
+					if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Data", y5.GetData()); err != nil {
 						return err
 					}
 					y6 := val2.GetMetadata()
 					switch oneof := y6.GetAttributes().(type) {
 					case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
 						x2 := oneof.ComponentAttributes
-						for _, item3 := range x2.GetPureTasks() {
-							y7 := item3.GetData()
-							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+						for _, item2 := range x2.GetPureTasks() {
+							y7 := item2.GetData()
+							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 								return err
 							}
 						}
-						for _, item4 := range x2.GetSideEffectTasks() {
-							y7 := item4.GetData()
-							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
+						for _, item3 := range x2.GetSideEffectTasks() {
+							y7 := item3.GetData()
+							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y7.GetData()); err != nil {
 								return err
 							}
 						}
@@ -1971,30 +1988,85 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 					}
 				}
-				y5 := y4.GetExecutionInfo()
+				for _, item2 := range y3.GetUpdatedSubStateMachines() {
+					y5 := item2.GetData()
+					if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateMutationAttributes/SyncWorkflowStateMutationAttributes/StateMutation/WorkflowMutableStateMutation/UpdatedSubStateMachines/WorkflowMutableStateMutation_StateMachineNodeMutation/Data", y5); err != nil {
+						return err
+					}
+				}
+			}
+		case *serverapireplication.VersionedTransitionArtifact_SyncWorkflowStateSnapshotAttributes:
+			x1 := oneof.SyncWorkflowStateSnapshotAttributes
+			y3 := x1.GetState()
+			{
+				ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
+				ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+				for _, val1 := range y3.GetActivityInfos() {
+					y4 := val1.GetLastHeartbeatDetails()
+					if err := visitMessage(ctx, opts, y4); err != nil {
+						return err
+					}
+					y5 := val1.GetRetryLastFailure()
+					if err := visitMessage(ctx, opts, y5); err != nil {
+						return err
+					}
+				}
+				for _, item2 := range y3.GetBufferedEvents() {
+					if err := visitMessage(ctx, opts, item2); err != nil {
+						return err
+					}
+				}
+				for _, val2 := range y3.GetChasmNodes() {
+					y4 := val2.GetData()
+					if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data", y4.GetData()); err != nil {
+						return err
+					}
+					y5 := val2.GetMetadata()
+					switch oneof := y5.GetAttributes().(type) {
+					case *serverapipersistence.ChasmNodeMetadata_ComponentAttributes:
+						x2 := oneof.ComponentAttributes
+						for _, item3 := range x2.GetPureTasks() {
+							y6 := item3.GetData()
+							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+								return err
+							}
+						}
+						for _, item4 := range x2.GetSideEffectTasks() {
+							y6 := item4.GetData()
+							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/SideEffectTasks/ChasmComponentAttributes_Task/Data", y6.GetData()); err != nil {
+								return err
+							}
+						}
+						y6 := x2.GetUserMetadata()
+						if err := visitMessage(ctx, opts, y6); err != nil {
+							return err
+						}
+					}
+				}
+				y4 := y3.GetExecutionInfo()
 				{
-					ctx := withNamespaceID(ctx, y5.GetNamespaceId())
-					for _, val3 := range y5.GetMemo() {
+					ctx := withNamespaceID(ctx, y4.GetNamespaceId())
+					for _, val3 := range y4.GetMemo() {
 						if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 							return err
 						}
 					}
-					for _, val4 := range y5.GetSearchAttributes() {
+					for _, val4 := range y4.GetSearchAttributes() {
 						if !opts.PayloadOptions.SkipSearchAttributes {
 							if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 								return err
 							}
 						}
 					}
-					for _, item3 := range y5.GetStateMachineTimers() {
+					for _, item3 := range y4.GetStateMachineTimers() {
 						for _, item4 := range item3.GetInfos() {
-							y6 := item4.GetData()
-							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y6); err != nil {
+							y5 := item4.GetData()
+							if err := visitOpaque(opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data", y5); err != nil {
 								return err
 							}
 						}
 					}
-					for _, val5 := range y5.GetSubStateMachinesByType() {
+					for _, val5 := range y4.GetSubStateMachinesByType() {
 						for _, val6 := range val5.GetMachinesById() {
 							if err := visitStateMachineNode(ctx, opts, "SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/SubStateMachinesByType/StateMachineMap/MachinesById/StateMachineNode", val6); err != nil {
 								return err

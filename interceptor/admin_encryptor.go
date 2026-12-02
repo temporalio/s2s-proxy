@@ -9,6 +9,7 @@ import (
 	"go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/proxy"
 	"go.temporal.io/proxy/pkg/codec"
+	adminservice "go.temporal.io/server/api/adminservice/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -21,7 +22,7 @@ type (
 	// AdminEncryptor seals and opens the payloads in admin service traffic, which
 	// carries replication. It is the admin counterpart of [Encryptor], with the
 	// same vault and directions, but it walks admin messages with
-	// [VisitAdminPayloads] and seals everything under
+	// [VisitAdminPayloads] and seals ordinary admin payloads under
 	// [config.ReplicationKeyNamespace]: admin messages do not name their
 	// namespace, so there is nothing to key them by. They do carry namespace IDs,
 	// per replication task, so with [AdminEncryptorConfig.Namespaces] payloads
@@ -38,6 +39,8 @@ type (
 	// EncryptorConfig means what it means for [NewEncryptor].
 	AdminEncryptorConfig struct {
 		EncryptorConfig
+		// Executions identifies system-owned runs in sealed local-server replication replies.
+		Executions ExecutionClassifier
 		// AllowOpaquePlaintext lets opaque data, such as HSM and CHASM state, cross
 		// unsealed when sealing. Off, a message carrying any fails instead.
 		AllowOpaquePlaintext bool
@@ -86,8 +89,9 @@ type (
 	// adminVisit is one direction's work over an admin message. A nil adminVisit
 	// does nothing, which is what a direction with no vault work gets.
 	adminVisit struct {
-		payloads *proxy.VisitPayloadsOptions
-		opaque   func(path string, data []byte) error
+		payloads   *proxy.VisitPayloadsOptions
+		opaque     func(path string, data []byte) error
+		executions ExecutionClassifier
 		// details visits the payloads in a gRPC error's details, through the
 		// upstream interceptor that already knows which detail types hold them.
 		details grpc.UnaryClientInterceptor
@@ -134,6 +138,9 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
 			if seal, err = newAdminVisit(visitPayloads(enc, sealFn), encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
+			}
+			if cfg.Reverse {
+				seal.executions = cfg.Executions
 			}
 		}
 	}
@@ -211,6 +218,9 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 			return failed(resp.visitError(ctx, err))
 		}
 
+		if resp != nil && resp.executions != nil {
+			ctx = withRepairExecution(ctx, request)
+		}
 		return failed(resp.visit(ctx, reply))
 	}
 }
@@ -363,11 +373,22 @@ func (v *adminVisit) visit(ctx context.Context, m any) error {
 		return nil
 	}
 
+	var executions ExecutionClassifier
+	switch msg.(type) {
+	case *adminservice.StreamWorkflowReplicationMessagesResponse,
+		*adminservice.GetReplicationMessagesResponse,
+		*adminservice.GetDLQReplicationMessagesResponse,
+		*adminservice.GetWorkflowExecutionRawHistoryResponse,
+		*adminservice.GetWorkflowExecutionRawHistoryV2Response,
+		*adminservice.SyncWorkflowStateResponse:
+		executions = v.executions
+	}
 	return VisitAdminPayloads(ctx, msg, AdminVisitOptions{
-		PayloadOptions: v.payloads,
-		FailureOptions: v.failures,
-		FailuresAfter:  v.failuresAfter,
-		Opaque:         v.opaque,
+		ExecutionClassifier: executions,
+		PayloadOptions:      v.payloads,
+		FailureOptions:      v.failures,
+		FailuresAfter:       v.failuresAfter,
+		Opaque:              v.opaque,
 	})
 }
 

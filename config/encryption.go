@@ -51,9 +51,13 @@ type (
 	// EncryptionConfig configures envelope encryption of the payloads crossing
 	// the connection: workflow and operator calls, sealed per namespace, and
 	// admin calls including replication streams, sealed under Replication.
-	// Payloads leaving for the peer are sealed and payloads arriving from it are
-	// opened, so the peer only ever holds sealed data. With Failures, that
-	// includes the message and stack trace of failures.
+	// The proxy seals eligible payloads before sending them to the peer and
+	// opens sealed payloads received from it. With Failures, sealing includes
+	// the message and stack trace of eligible failures.
+	//
+	// Replication replies preserve the source payloads and failures of verified
+	// server-owned schedulers, batch jobs, and worker deployments. Embedded
+	// application data in these runs retains its source encoding as well.
 	//
 	// Payloads are sealed with a data encryption key (DEK), which is itself
 	// wrapped by a key encryption key (KEK) held in a cloud KMS or an extension
