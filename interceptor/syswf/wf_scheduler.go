@@ -60,6 +60,14 @@ var schedulerMessages = messages{
 	"temporal.server.api.schedule.v1.CancelWorkflowRequest":    {new: func() proto.Message { return &schedspb.CancelWorkflowRequest{} }},
 	"temporal.server.api.schedule.v1.TerminateWorkflowRequest": {new: func() proto.Message { return &schedspb.TerminateWorkflowRequest{} }},
 	"temporal.api.schedule.v1.SchedulePatch":                   {new: func() proto.Message { return &schedulepb.SchedulePatch{} }},
+
+	// The scheduler caches its next fire times in a marker, which its worker reads back.
+	"temporal.server.api.schedule.v1.NextTimeCache": {new: func() proto.Message { return &schedspb.NextTimeCache{} }},
+	// A bare Payloads is a workflow result or the last completion result, held for the scheduler to hand on.
+	"temporal.api.common.v1.Payloads": {
+		new:      func() proto.Message { return &common.Payloads{} },
+		userData: func(m proto.Message) []*common.Payloads { return []*common.Payloads{m.(*common.Payloads)} },
+	},
 }
 
 // actionData returns the user data of the workflow a schedule starts.

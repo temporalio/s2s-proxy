@@ -48,6 +48,7 @@ func TestSchedulerSealsOnlyUserData(t *testing.T) {
 	requireOnlyUserDataChanges(t, scheduler, prefix+"StartWorkflowRequest", &schedspb.StartWorkflowRequest{
 		Request: &workflowservice.StartWorkflowExecutionRequest{WorkflowId: "target", Input: userPayloads("secret")},
 	})
+	requireOnlyUserDataChanges(t, scheduler, "temporal.api.common.v1.Payloads", userPayloads("result"))
 	requireOnlyUserDataChanges(t, scheduler, prefix+"WatchWorkflowResponse", &schedspb.WatchWorkflowResponse{
 		ResultFailure: &schedspb.WatchWorkflowResponse_Result{Result: userPayloads("result")},
 	})

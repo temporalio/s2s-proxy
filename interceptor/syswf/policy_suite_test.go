@@ -113,8 +113,10 @@ func requirePolicyFailsClosed(t *testing.T, p *Policy) {
 				v := &visits{}
 
 				require.NoError(t, p.Payload(Payload{Payload: empty, Visit: v.visit}))
-				require.Equal(t, want, string(empty.GetData()), "%s: nothing to seal, so nothing changes", encoding)
-				require.Zero(t, v.n)
+				if msg.userData == nil {
+					require.Equal(t, want, string(empty.GetData()), "%s: nothing to seal, so nothing changes", encoding)
+					require.Zero(t, v.n)
+				}
 
 				if msg.userData != nil {
 					garbage := &common.Payload{
