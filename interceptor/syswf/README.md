@@ -1,12 +1,12 @@
 # syswf
 
-Workflows the Temporal server owns (schedules, worker deployments) are run by the server's **system worker**,
-which has no access to the encryption codec. A payload it decodes therefore has to stay readable on the cluster
-it runs on, or replay breaks. Everything else a system workflow holds is the customer's, or may be, and is sealed.
+Workflows the Temporal server owns (schedules, worker deployments) are run by the server's **system worker**, which
+has no encryption codec. A payload it decodes has to stay readable on the cluster it runs on, or replay breaks.
+Everything else a system workflow holds is, or may be, the customer's, and is sealed.
 
-The package fails closed, in both directions. A payload or failure nobody listed as readable is sealed, so a field
-forgotten here makes a replay fail loudly. Customer data cannot be left in the clear by omission. Anything the
-package does not recognise is an error, the call or stream message fails, and nothing is sent to the peer.
+The package fails closed in both directions. A payload or failure nobody listed as readable is sealed, so a field
+forgotten here makes a replay fail loudly and customer data cannot be left in the clear by omission. Anything not
+recognised is an error: the call or stream message fails and nothing is sent to the peer.
 
 ## The model
 
@@ -22,133 +22,99 @@ var scheduler = &Policy{
 }
 ```
 
-- `Prefix` is the start of the workflow IDs it claims. `Name` labels it in errors, logs and the metric.
-- `Messages` is every proto message its payloads may hold. Each is decoded, and **every payload and failure
-  in it is sealed**, found by walking its descriptor. A message not listed is an error. A message entry sets
-  `readable` when its worker decodes the whole message, so none of it is sealed.
-- `Readable` is every position outside those messages whose payloads stay readable, with what reads it. It names
-  the parent message and, for a map such as a memo, the key.
+- `Prefix` is the start of the workflow IDs it claims. Matching is by ID only (see Known limits).
+- `Messages` is every proto message its payloads may hold. Each is decoded and **every payload and failure in it is
+  sealed**, found by walking its descriptor. An unlisted message is an error. `readable` on an entry means the
+  worker decodes the whole message, so none of it is sealed.
+- `Readable` is every other position whose payloads stay readable, with what reads it. It names the parent message
+  and, for a map such as a memo, the key.
 - `Opaque` lists the `bytes` fields that hold no customer data, each with why. The walk cannot look inside one.
-
-Matching is by workflow ID only. See Known limits.
 
 ## How a payload reaches a policy
 
-1. The generated admin visitor (`interceptor/admin_payloads_gen.go`) puts the namespace ID and the workflow ID of
-   the message being visited on the context. A reply that names no execution, such as raw history, takes the
-   workflow ID of its request (`requestedWorkflowID`).
-2. `systemWorkflowPayloads` in `interceptor/admin_system_workflows.go` wraps the payload visitor. It calls
-   `syswf.For` with that identity.
-3. `For` returns a policy, `nil` for an ordinary workflow (sealed whole, as before), or an error.
-4. The policy seals through a `Sealer`, which is the encryptor's own work: keys, namespace binding and metrics
-   stay the encryptor's. It walks messages itself, because the proxy library's walker reaches nothing inside a
+1. The generated admin visitor puts the namespace ID and workflow ID of the message being visited on the context. A
+   reply that names no execution, such as raw history, takes the workflow ID of its request.
+2. `systemWorkflowPayloads` (`interceptor/admin_system_workflows.go`) wraps the payload visitor and calls `For` with
+   that identity. `For` returns a policy, `nil` for an ordinary workflow (sealed whole, as before), or an error.
+3. The policy seals through a `Sealer`, the encryptor's own work, so keys, namespace binding and metrics stay the
+   encryptor's. It walks messages itself, because the proxy library's walker reaches nothing inside a
    server-internal message such as a schedule's.
-5. After sealing, the policy checks that every payload it did not list as readable is sealed, and fails the
-   message if one is not. This is a second look at the result, so a mistake in the first cannot become a leak.
-6. Opening runs the same path in reverse. It must be the exact inverse.
+4. It then checks that every payload it did not list as readable is sealed, and fails the message if one is not.
+5. Opening runs the same path in reverse and must be its exact inverse.
 
-## Fail-closed controls
+## Controls
 
-| Control | Where | What it guarantees |
-|---|---|---|
-| Seal by default | `Policy.Payload`, `Sealer.walk` | A field nobody listed is sealed, new fields included |
-| Check after sealing | `Sealer.requireSealed` | A payload left readable fails the message |
-| Unclaimed `temporal-sys-` ID is an error | `For` | A new server workflow is never sent unreviewed |
-| Unclaimed workflow in the system namespace is an error | `For` | Nothing unknown hides in the namespace the server owns |
-| Message tables | `Policy.Payload` | A payload naming an unlisted message type is an error |
-| Decode failure is an error | `Policy.Payload` | A message newer than this proxy knows, or garbage, never passes |
-| Unclassified `bytes` | `Sealer.walk`, test | A `bytes` field not listed in `Opaque` stops the walk, at build time and at run time |
-| `Any` | `Sealer.walk` | A message holding an `Any` is an error, since it cannot be searched |
-| Explicit message lists | `registeredMessages`, tests | No package wildcards. A server upgrade that adds a message fails a test |
-| Errors are marked `VisitError` | `systemWorkflowPayloads` | The peer sees a generic status. The full cause is logged locally |
-
-The tests below turn every class of mistake found so far into a build failure.
+| Control | What it guarantees |
+|---|---|
+| Seal by default | A field nobody listed is sealed, new fields included |
+| Check after sealing (`Sealer.requireSealed`) | A payload left readable fails the message |
+| Unclaimed `temporal-sys-` ID, or unprefixed workflow in the system namespace | An error, so a new server workflow is never sent unreviewed |
+| Message tables, decode errors | An unlisted, newer or garbled message is an error and never passes |
+| `bytes` not in `Opaque`, and `Any` | An error, at build time and at run time, since they could hold a payload the walk cannot see |
+| Explicit message lists | No package wildcards. A server upgrade that adds a message fails a test |
+| Errors are `VisitError`s | The peer gets a generic status. The cause is logged locally |
 
 ## Tests that guard it
 
-- **Replay the server's own histories, sealed.** `interceptor/system_workflow_replay_test.go` takes the histories
-  the server keeps to test its schedulers and deployments, plants canaries where a customer's data sits, puts
-  them through the encryptor as a system workflow's, and replays the result with the server's own workflow code
-  and no codec. It requires that the history replays, that no canary is left readable, that opening what was
-  sealed gives the history back, and that the same history sealed as an ordinary workflow's does not replay, so
-  the replay could notice a payload left sealed. This is what finds a payload the worker decodes that nobody
-  listed, and a seal that its opening does not undo.
-- **Canaries by descriptor.** `canary_test.go` fills every payload and failure a table message can reach, by its
-  descriptor, seals it, and searches the wire form for any canary left, with no walker involved. A field added to
-  the server's proto is covered without anyone listing it.
-- **No unclassified `bytes`.** `TestPolicyMessagesHoldNoUnclassifiedOpaqueField` refuses any `bytes` or `Any`
-  field a table message reaches that the policy has not classified.
-- **A shared suite.** `TestPolicies` holds every registered policy to the same checks: it claims its own prefix,
-  an unknown or undecodable message is an error, and a plain value is sealed unless a position names it.
-- **Lists match the registry.** The deployment lists are compared with the proto registry, so a server upgrade
-  that adds a message has to decide.
-- **Every policy has a test file and every message a link.** `TestEveryPolicyHasATestFile`,
-  `TestReadmeLinksEveryMessage`.
+- **Replay the server's own histories, sealed** (`interceptor/system_workflow_replay_test.go`). The histories the
+  server keeps for its schedulers and deployments get canaries planted where a customer's data sits, go through the
+  encryptor as a system workflow's by raw history and by replication task, and are replayed with the server's own
+  workflow code and no codec. It requires that the history replays, no canary is readable, opening gives the history
+  back, and the same history sealed as an ordinary workflow's does not replay, so the replay could notice a payload
+  left sealed. This finds a payload the worker decodes that nobody listed.
+- **Canaries by descriptor** (`canary_test.go`). Every payload and failure a table message can reach is filled,
+  sealed, and searched for in the wire form, with no walker involved.
+- **No unclassified `bytes`**, **a shared suite** for every policy, **lists match the proto registry**, **every
+  policy has a test file and every message a link here**.
 
 ## Adding a type
 
-1. **Find out what the worker decodes.** Read the workflow's source under `service/worker/<name>` in the server
-   for its workflow ID prefix and every payload it handles. Mark each one **decoded** (readable) or **passed
-   through** (sealed). Look for `payload.Decode`, `converter` calls, `.Get(&x)` on a result, and any field the code
-   branches on. Cite the file and line in the comment above the policy.
-2. **Create `wf_<name>.go`** with a `Policy` and its message table. List the messages its payloads may hold, and
-   what the worker decodes under `Readable`.
-3. **Register it** in the `policies` slice in `syswf.go`.
-4. **Run the replay test.** It will show every payload the worker decodes that you did not list, and every message
-   not in the table. Add each with a comment on what reads it. Do not list a position to make a test pass without
-   knowing what decodes it.
-5. **Write `wf_<name>_test.go`** and list its messages in Message types below, each linked to its proto
-   definition. `TestEveryPolicyHasATestFile` and `TestReadmeLinksEveryMessage` fail without them.
-6. **Run it for real** in the compatibility suite in saas-s2s-proxy, which moves the workflow between a self-hosted
-   and a Cloud cluster and back and searches what the Cloud cluster stored for the customer's data.
+1. **Find what the worker decodes.** Read the workflow under `service/worker/<name>` in the server for its ID prefix
+   and every payload it handles (`payload.Decode`, converter calls, `.Get(&x)`, anything it branches on). Mark each
+   one decoded (readable) or passed through (sealed), and cite the file and line above the policy.
+2. **Create `wf_<name>.go`** with the policy and its message table, and register it in `policies`.
+3. **Run the replay test.** It names every payload the worker decodes that you did not list, and every unlisted
+   message. Add each with a comment on what reads it. Never list a position to make a test pass without knowing
+   what decodes it.
+4. **Write `wf_<name>_test.go`** and list its messages below, each linked to its proto definition.
+5. **Run it for real** in the compatibility suite in saas-s2s-proxy, which moves the workflow between a self-hosted
+   and a Cloud cluster and back and searches everything the Cloud cluster stored, Postgres included, for the
+   customer's data.
 
-## Rules for policies
-
-- Never decide to skip because something looks wrong. If a payload is unexpected, return an error.
-- Do not catch, log and continue. Return the error and let the encryptor fail the message.
-- Do not set `DiscardUnknown` when decoding. Dropping unknown fields on re-encode corrupts the message.
-- Seal only through the `Sealer`. It is the encryptor's work.
-- A position is readable only when the worker decodes it. When unsure, leave it sealed and let the replay say.
-- Treat opening as seriously as sealing.
+Never skip because something looks wrong: return an error and let the encryptor fail the message. Do not set
+`DiscardUnknown` when decoding. Seal only through the `Sealer`.
 
 ## When an error is encountered
 
-An error from a policy ends that call or stream message. The peer gets a generic internal status and the proxy logs
-the full cause (`visitErrorObserver`, throttled to one line per second), and counts it in
-`enc_admin_visit_failures_total` by method. A replication stream that hits one may end (how it recovers is untested).
+An error ends that call or stream message. The peer gets a generic internal status, and the proxy logs the cause and
+counts it in `enc_admin_visit_failures_total`. A replication stream that hits one may end (its recovery is untested).
+There is no runtime override: fixing a stalled stream needs a code change and a release. Do not make an error go
+away by listing something readable.
 
-| Message | Meaning | What to do |
-|---|---|---|
-| `no encryption policy for system workflow "<id>" in namespace "<ns>"` | A `temporal-sys-` workflow nothing claims | Check whether it is a real server workflow. If so, add a policy. If a user started it, see Known limits |
-| `no encryption policy for workflow "<id>" in the system namespace` | An unprefixed workflow in the system namespace | Find what created it. Add a policy if it is the server's |
-| `<policy> payload: unknown message type "<name>"` | The server started using a message the table does not list | Decide whether its worker decodes it. Add it, with `readable` only if the worker decodes it, and a test, and release |
-| `<policy> payload: decode "<name>": ...` | The proxy's compiled protos are older than the server's, or the payload is corrupt | Update the server module the proxy builds against. Do not relax decoding |
-| `... holds bytes ... no policy says it holds none` | A message carries a `bytes` field nobody classified | Decide whether it can hold customer data. If not, list it in `Opaque` with why |
-| `sealing left N payload(s) readable` | The policy's own check failed | A bug. Nothing was sent. Reproduce with the logged workflow ID |
-
-There is no runtime override. Fixing a stalled stream today needs a code change and a release. Do not make an error
-go away by listing something readable or skipping a check.
+| Message | What to do |
+|---|---|
+| `no encryption policy for system workflow "<id>" in namespace "<ns>"` | Check it is a real server workflow and add a policy. If a user started it, see Known limits |
+| `no encryption policy for workflow "<id>" in the system namespace` | Find what created it, and add a policy if it is the server's |
+| `<policy> payload: unknown message type "<name>"` | Decide whether the worker decodes it. Add it, with `readable` only if it does, and a test |
+| `<policy> payload: decode "<name>": ...` | The proxy's protos are older than the server's, or the payload is corrupt. Update the server module |
+| `... holds bytes ... no policy says it holds none` | Decide whether it can hold customer data. If not, list it in `Opaque` with why |
+| `sealing left N payload(s) readable` | A bug in a policy. Nothing was sent |
 
 ## Every system workflow
 
-Enumerated from the server at the version in `go.mod` (`v1.32.0`) by reading the per-namespace worker components
-(`perNamespaceWorkerComponent` in `service/worker`) and the workflows the system worker registers.
+From the server at the version in `go.mod` (`v1.32.0`): the per-namespace worker components in `service/worker` and
+the workflows the system worker registers. The system namespace (`temporal-system`) is local to a cluster and never
+replicates, so only workflows run in **user namespaces** reach a policy.
 
-The system namespace (`temporal-system`) is local to a cluster (`IsGlobalNamespace: false` in
-`InitializeSystemNamespaces`), so its workflows are never replicated through the proxy. Only the workflows the system
-worker runs in **user namespaces** reach a policy in practice.
+| Workflow type | Workflow ID | Policy |
+|---|---|---|
+| `temporal-sys-scheduler-workflow`, and the schedule sentinel `temporal-sys-dummy-workflow` | `temporal-sys-scheduler:<schedule ID>` | scheduler |
+| `temporal-sys-worker-deployment-workflow` and `...-version-workflow` | `temporal-sys-worker-deployment...` | worker deployment |
+| `temporal-sys-batch-workflow`, `...-protobuf` | the caller's job ID | none. Sealed whole. See Known limits |
+| Scanners and other maintenance workflows | `temporal-sys-...`, in the system namespace | system workflow namespace |
 
-| Workflow type | Workflow ID | Runs in | Replicated | Policy |
-|---|---|---|---|---|
-| `temporal-sys-scheduler-workflow` | `temporal-sys-scheduler:<schedule ID>` | user namespace | yes | scheduler |
-| `temporal-sys-dummy-workflow` (schedule sentinel) | `temporal-sys-scheduler:<schedule ID>` | user namespace | yes | scheduler (it holds no payloads) |
-| `temporal-sys-worker-deployment-workflow` | `temporal-sys-worker-deployment...` | user namespace | yes | worker deployment |
-| `temporal-sys-worker-deployment-version-workflow` | `temporal-sys-worker-deployment-version...` | user namespace | yes | worker deployment |
-| `temporal-sys-batch-workflow`, `temporal-sys-batch-workflow-protobuf` | the caller's job ID | user namespace | yes | none. Sealed whole. See Known limits |
-| Scanners and other server maintenance workflows | `temporal-sys-...` | system namespace | no | system workflow namespace |
-
-Schedules and batches that use the CHASM engine are not workflows. Their state is opaque to the proxy and handled by
-the existing opaque data controls.
+Schedules and batches on the CHASM engine are not workflows. Their state is opaque to the proxy and handled by the
+existing opaque data controls.
 
 ## Message types
 
@@ -270,8 +236,8 @@ workflow there is an error.
 
 ## Observability
 
-- `enc_system_workflow_payloads_total{policy,direction,namespace_id}` counts payload groups a policy handled
-  instead of sealing whole. A namespace that should not have system workflows showing up here is worth looking at.
+`enc_system_workflow_payloads_total{policy,direction,namespace_id}` counts payload groups a policy handled. A
+namespace that should not have system workflows showing up here is worth a look.
 
 
 ## Known limits
