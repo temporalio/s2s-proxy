@@ -327,6 +327,7 @@ func createProxy(
 	memberlistBindPort int,
 	memberlistJoinAddrs []string,
 	proxyAddresses map[string]string,
+	opts ...func(*config.ClusterConnConfig),
 ) *s2sproxy.Proxy {
 	muxAddressInfo := config.TCPTLSInfo{
 		ConnectionString: muxAddress,
@@ -365,6 +366,10 @@ func createProxy(
 			ProxyAddresses: proxyAddresses,
 			TCPOnly:        true,
 		}
+	}
+
+	for _, opt := range opts {
+		opt(&cfg.ClusterConnections[0])
 	}
 
 	configProvider := &simpleConfigProvider{cfg: *cfg}
