@@ -48,7 +48,6 @@ func TestSchedulerSealsOnlyUserData(t *testing.T) {
 	requireOnlyUserDataChanges(t, scheduler, prefix+"StartWorkflowRequest", &schedspb.StartWorkflowRequest{
 		Request: &workflowservice.StartWorkflowExecutionRequest{WorkflowId: "target", Input: userPayloads("secret")},
 	})
-	requireOnlyUserDataChanges(t, scheduler, "temporal.api.common.v1.Payloads", userPayloads("result"))
 	requireOnlyUserDataChanges(t, scheduler, prefix+"WatchWorkflowResponse", &schedspb.WatchWorkflowResponse{
 		ResultFailure: &schedspb.WatchWorkflowResponse_Result{Result: userPayloads("result")},
 	})
@@ -59,4 +58,15 @@ func TestSchedulerPropagatesASealingError(t *testing.T) {
 		&schedspb.FullUpdateRequest{Schedule: scheduleStartingWorkflow(userPayloads("x"))})
 
 	require.Error(t, scheduler.Payload(Payload{Payload: p, Visit: func(*common.Payloads) error { return errors.New("boom") }}))
+}
+
+// The SDK wraps the value of a MutableSideEffect marker in a bare Payloads. The scheduler's worker
+// reads the tweakables in it on every replay, and cannot read them sealed. Found by the compatibility
+// suite in saas-s2s-proxy, where the Cloud scheduler panicked decoding them.
+func TestSchedulerLeavesAMarkersPayloadsWrapperReadable(t *testing.T) {
+	p := protoPayload(t, "binary/protobuf", "temporal.api.common.v1.Payloads", userPayloads(`{"Version":9}`))
+	want := string(p.GetData())
+
+	require.NoError(t, scheduler.Payload(Payload{Payload: p, Visit: mark}))
+	require.Equal(t, want, string(p.GetData()))
 }

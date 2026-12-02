@@ -63,11 +63,10 @@ var schedulerMessages = messages{
 
 	// The scheduler caches its next fire times in a marker, which its worker reads back.
 	"temporal.server.api.schedule.v1.NextTimeCache": {new: func() proto.Message { return &schedspb.NextTimeCache{} }},
-	// A bare Payloads is a workflow result or the last completion result, held for the scheduler to hand on.
-	"temporal.api.common.v1.Payloads": {
-		new:      func() proto.Message { return &common.Payloads{} },
-		userData: func(m proto.Message) []*common.Payloads { return []*common.Payloads{m.(*common.Payloads)} },
-	},
+	// The SDK wraps the value of a MutableSideEffect marker in a bare Payloads. For the scheduler that
+	// is its tweakables, which its worker decodes on every replay, so they stay readable. Nothing the
+	// user supplied travels this way.
+	"temporal.api.common.v1.Payloads": {new: func() proto.Message { return &common.Payloads{} }},
 }
 
 // actionData returns the user data of the workflow a schedule starts.

@@ -204,7 +204,7 @@ Table `schedulerMessages` in `wf_scheduler.go`. A payload that holds any other t
 | [`temporal.server.api.schedule.v1.TerminateWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L144) | none |
 | [`temporal.api.schedule.v1.SchedulePatch`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/schedule/v1/message.proto#L300) | none |
 | [`temporal.server.api.schedule.v1.NextTimeCache`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L152) | none. The scheduler caches its next fire times in a marker |
-| [`temporal.api.common.v1.Payloads`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/common/v1/message.proto#L26) | the payloads, a workflow result or the last completion result |
+| [`temporal.api.common.v1.Payloads`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/common/v1/message.proto#L26) | none. The SDK wraps a `MutableSideEffect` marker's value in it, which for the scheduler is its tweakables, read on every replay |
 
 ### Worker deployment
 
