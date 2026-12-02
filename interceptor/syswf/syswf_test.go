@@ -15,7 +15,8 @@ func TestFor(t *testing.T) {
 	}{
 		"ordinary":                  {ExecutionInfo{NamespaceID: "ns", WorkflowID: "wf"}, "", false},
 		"no identity":               {ExecutionInfo{}, "", false},
-		"system namespace":          {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "wf"}, "system namespace", false},
+		"system namespace":          {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "temporal-sys-tq-scanner"}, "system namespace", false},
+		"system namespace, no ID":   {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "wf"}, "", false},
 		"scheduler":                 {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-scheduler:s"}, "scheduler", false},
 		"worker deployment":         {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment:d"}, "worker deployment", false},
 		"worker deployment version": {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment-version:d:b"}, "worker deployment", false},

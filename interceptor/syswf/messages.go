@@ -2,7 +2,6 @@ package syswf
 
 import (
 	"fmt"
-	"strings"
 
 	"go.temporal.io/api/common/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -42,24 +41,25 @@ func messageTable(table map[string]message) messages {
 	}
 }
 
-// messagePackages is messages for every type in the given proto packages, none
-// of which holds user data.
-func messagePackages(packages ...string) messages {
+// messageTypes is messages for the registered types with the given full names,
+// none of which holds user data.
+func messageTypes(names ...string) messages {
+	listed := make(map[string]bool, len(names))
+	for _, name := range names {
+		listed[name] = true
+	}
+
 	return func(name string) (message, bool) {
-		for _, pkg := range packages {
-			if !strings.HasPrefix(name, pkg+".") || strings.Contains(strings.TrimPrefix(name, pkg+"."), ".") {
-				continue
-			}
-
-			mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
-			if err != nil {
-				return message{}, false
-			}
-
-			return message{new: func() proto.Message { return mt.New().Interface() }}, true
+		if !listed[name] {
+			return message{}, false
 		}
 
-		return message{}, false
+		mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
+		if err != nil {
+			return message{}, false
+		}
+
+		return message{new: func() proto.Message { return mt.New().Interface() }}, true
 	}
 }
 

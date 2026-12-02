@@ -13,6 +13,8 @@ import (
 	"go.temporal.io/server/common/payload"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // mark is a Visit that stamps every payload it reaches, standing in for sealing.
@@ -101,4 +103,13 @@ func TestSchedulerLeavesAMessageWithoutUserDataByteForByte(t *testing.T) {
 
 	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 	require.Equal(t, want, p.GetData())
+}
+
+// Every message the scheduler table names has to be a real one, so that a typo
+// is not a message that quietly never matches.
+func TestSchedulerMessagesAreRegistered(t *testing.T) {
+	for name := range schedulerMessageTable {
+		_, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
+		require.NoError(t, err, name)
+	}
 }

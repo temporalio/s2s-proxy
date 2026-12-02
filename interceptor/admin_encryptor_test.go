@@ -1053,10 +1053,11 @@ func TestAdminEncryptorSkipsSystemExecutions(t *testing.T) {
 		task   *replication.ReplicationTask
 		sealed int
 	}{
-		"ordinary":          {task("ns-id", "wf-id"), 1},
-		"system namespace":  {task(primitives.SystemNamespaceID, "wf-id"), 0},
-		"scheduler":         {task("ns-id", "temporal-sys-scheduler:my-schedule"), 0},
-		"worker deployment": {task("ns-id", "temporal-sys-worker-deployment:d"), 0},
+		"ordinary":                      {task("ns-id", "wf-id"), 1},
+		"system namespace":              {task(primitives.SystemNamespaceID, "temporal-sys-tq-scanner"), 0},
+		"system namespace, ordinary ID": {task(primitives.SystemNamespaceID, "wf-id"), 1},
+		"scheduler":                     {task("ns-id", "temporal-sys-scheduler:my-schedule"), 0},
+		"worker deployment":             {task("ns-id", "temporal-sys-worker-deployment:d"), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
