@@ -132,7 +132,7 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 			}
 
 			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(visitPayloads(enc, sealFn), encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			if seal, err = newAdminVisit(skipSystemPayloads(visitPayloads(enc, sealFn)), skipSystemFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}
@@ -454,4 +454,41 @@ func namespaceBinder(names NamespaceResolver, label func(string) string, strict 
 
 		return bound(local), nil
 	}
+}
+
+// skipSystemPayloads returns a copy of opts that leaves payloads of system
+// executions as they are. See isSystemExecution.
+func skipSystemPayloads(opts *proxy.VisitPayloadsOptions) *proxy.VisitPayloadsOptions {
+	if opts == nil {
+		return nil
+	}
+
+	skipping, visitor := *opts, opts.Visitor
+	skipping.Visitor = func(ctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
+		if isSystemExecution(ctx) {
+			return ps, nil
+		}
+
+		return visitor(ctx, ps)
+	}
+
+	return &skipping
+}
+
+// skipSystemFailures is skipSystemPayloads for failures.
+func skipSystemFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
+	if opts == nil {
+		return nil
+	}
+
+	skipping, visitor := *opts, opts.Visitor
+	skipping.Visitor = func(ctx *proxy.VisitFailuresContext, f *failure.Failure) error {
+		if isSystemExecution(ctx) {
+			return nil
+		}
+
+		return visitor(ctx, f)
+	}
+
+	return &skipping
 }

@@ -18,6 +18,7 @@ import (
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
+	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -1035,4 +1036,40 @@ func TestSurfaceUnwrapsAVisitError(t *testing.T) {
 
 	plain := errors.New("not ours")
 	require.Same(t, plain, surface(plain))
+}
+
+func TestAdminEncryptorSkipsSystemExecutions(t *testing.T) {
+	task := func(namespaceID, workflowID string) *replication.ReplicationTask {
+		task := activityTaskIn(namespaceID, payloads("data"))
+		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
+		return task
+	}
+
+	for name, tc := range map[string]struct {
+		task   *replication.ReplicationTask
+		sealed int
+	}{
+		"ordinary":          {task("ns-id", "wf-id"), 1},
+		"system namespace":  {task(primitives.SystemNamespaceID, "wf-id"), 0},
+		"scheduler":         {task("ns-id", "temporal-sys-scheduler:my-schedule"), 0},
+		"worker deployment": {task("ns-id", "temporal-sys-worker-deployment:d"), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+			reply := dlqReply(tc.task)
+			require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+			require.Equal(t, tc.sealed, sealedCount(activityDetails(reply)))
+		})
+	}
+}
+
+func TestAdminEncryptorSystemExecutionOpensAsIs(t *testing.T) {
+	e := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+
+	task := activityTask(payloads("plain"))
+	task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-scheduler:s"
+	reply := dlqReply(task)
+	require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	require.Equal(t, []string{"plain"}, data(activityDetails(reply)))
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/history/v1"
@@ -11,6 +12,7 @@ import (
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	"go.temporal.io/server/common/persistence/serialization"
+	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/protobuf/proto"
 
@@ -73,6 +75,32 @@ func withNamespaceID(ctx context.Context, id string) context.Context {
 func namespaceIDFrom(ctx context.Context) (string, bool) {
 	id, ok := ctx.Value(namespaceIDKey{}).(string)
 	return id, ok
+}
+
+// workflowIDKey is where the generated visitor leaves the workflow ID of the
+// part of an admin message being visited, alongside its namespace ID.
+type workflowIDKey struct{}
+
+// withWorkflowID returns ctx carrying id, the workflow ID the part of an admin
+// message about to be visited names, or "" when it names none.
+func withWorkflowID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, workflowIDKey{}, id)
+}
+
+// systemWorkflowIDPrefix starts the ID of every workflow the server owns, such
+// as schedulers and worker deployments.
+const systemWorkflowIDPrefix = "temporal-sys-"
+
+// isSystemExecution reports whether the part of an admin message being visited
+// belongs to the system namespace or to a server-owned workflow. The receiving
+// server replays these itself, so their payloads cannot be sealed.
+func isSystemExecution(ctx context.Context) bool {
+	if id, _ := namespaceIDFrom(ctx); id == primitives.SystemNamespaceID {
+		return true
+	}
+
+	id, _ := ctx.Value(workflowIDKey{}).(string)
+	return strings.HasPrefix(id, systemWorkflowIDPrefix)
 }
 
 // visitPayloadInPlace runs the payload visitor over p, a payload held directly by
