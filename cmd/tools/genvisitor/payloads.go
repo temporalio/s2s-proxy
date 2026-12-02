@@ -360,38 +360,18 @@ func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDesc
 		getter = "GetNamespaceId()"
 	}
 
-	// A new namespace scope drops the outer workflow ID, so a message that does
-	// not name its own never inherits one.
+	// The workflow ID sits beside the namespace ID. A scope always sets it, to
+	// "" when there is none, so that it never inherits the outer message's.
 	workflowID := `""`
-	switch {
-	case hasStringField(md, "workflow_id"):
-		workflowID = v + ".GetWorkflowId()"
-	case strings.HasSuffix(getter, ".GetNamespaceId()") && c.siblingWorkflowID(md):
-		// A nested namespace ID has its workflow ID beside it.
-		workflowID = v + "." + strings.TrimSuffix(getter, "GetNamespaceId()") + "GetWorkflowId()"
+	path, ok := c.tables.NamespaceIDs[md.FullName()]
+	if !ok {
+		path = "namespace_id"
+	}
+	if g, err := namespaceIDGetter(md.FullName(), strings.TrimSuffix(path, "namespace_id")+"workflow_id"); err == nil {
+		workflowID = v + "." + g
 	}
 
 	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)\nctx = withWorkflowID(ctx, %s)", v, getter, workflowID)
-}
-
-// siblingWorkflowID reports whether the message holding the nested namespace ID
-// of md also has a string workflow_id.
-func (c *payloadClassifier) siblingWorkflowID(md protoreflect.MessageDescriptor) bool {
-	parts := strings.Split(c.tables.NamespaceIDs[md.FullName()], ".")
-	for _, part := range parts[:len(parts)-1] {
-		f := md.Fields().ByName(protoreflect.Name(part))
-		if f == nil || f.Kind() != protoreflect.MessageKind {
-			return false
-		}
-		md = f.Message()
-	}
-
-	return hasStringField(md, "workflow_id")
-}
-
-func hasStringField(md protoreflect.MessageDescriptor, name protoreflect.Name) bool {
-	f := md.Fields().ByName(name)
-	return f != nil && f.Kind() == protoreflect.StringKind && !f.IsList()
 }
 
 func (c *payloadClassifier) matchField(vt VisitType, table map[protoreflect.FullName]bool) bool {
