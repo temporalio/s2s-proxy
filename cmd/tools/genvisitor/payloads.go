@@ -15,6 +15,7 @@ const (
 	adminServicePackage protoreflect.FullName = "temporal.server.api.adminservice.v1"
 	publicAPIPrefix                           = "temporal.api."
 	payloadMessage      protoreflect.FullName = "temporal.api.common.v1.Payload"
+	payloadsMessage     protoreflect.FullName = "temporal.api.common.v1.Payloads"
 	dataBlobMessage     protoreflect.FullName = "temporal.api.common.v1.DataBlob"
 	anyMessage          protoreflect.FullName = "google.protobuf.Any"
 )
@@ -33,6 +34,10 @@ type (
 		// visitRunHistoryBlob reads the run's task queue from it. A field left
 		// out only costs a lookup.
 		RunHistoryBlobs map[protoreflect.FullName]bool
+		// HeartbeatDetails are Payloads fields holding an activity's heartbeat
+		// details. They reach the payload visitor as a bare Payloads, so the
+		// generated code tags them on the context with withHeartbeatDetails.
+		HeartbeatDetails map[protoreflect.FullName]bool
 		// Opaque are fields whose contents the proxy cannot decode. Non-empty ones
 		// are reported to AdminVisitOptions.Opaque.
 		Opaque map[protoreflect.FullName]bool
@@ -125,6 +130,10 @@ var adminPayloadTables = payloadTables{
 		"temporal.server.api.adminservice.v1.GetWorkflowExecutionRawHistoryV2Response.history_batches": true,
 		"temporal.server.api.adminservice.v1.GetWorkflowExecutionRawHistoryResponse.history_batches":   true,
 		"temporal.server.api.adminservice.v1.ImportWorkflowExecutionRequest.history_batches":           true,
+	},
+	HeartbeatDetails: map[protoreflect.FullName]bool{
+		"temporal.server.api.replication.v1.SyncActivityTaskAttributes.details":  true,
+		"temporal.server.api.persistence.v1.ActivityInfo.last_heartbeat_details": true,
 	},
 	Opaque: map[protoreflect.FullName]bool{
 		// CHASM component state. The server decodes it, so it cannot be sealed
@@ -241,8 +250,12 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 	e.SetFunctionTrailer("return nil")
 	e.AddImport("context")
 
-	e.AddScopedHandler(c.isPublicMessage, true, func(v string, _ VisitPath) string {
-		return returnOnErr(fmt.Sprintf("visitMessage(ctx, opts, %s)", v))
+	e.AddScopedHandler(c.isPublicMessage, true, func(v string, path VisitPath) string {
+		ctx := "ctx"
+		if c.heartbeatField(path) != "" {
+			ctx = "withHeartbeatDetails(ctx)"
+		}
+		return returnOnErr(fmt.Sprintf("visitMessage(%s, opts, %s)", ctx, v))
 	})
 	e.AddScopedHandler(c.isServerPayload, true, func(v string, path VisitPath) string {
 		call := returnOnErr(fmt.Sprintf("visitPayloadInPlace(ctx, opts, %s)", v))
@@ -363,6 +376,12 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		}
 	}
 
+	for _, n := range keys(tables.HeartbeatDetails) {
+		if err := checkPayloadsField(n); err != nil {
+			errs = append(errs, fmt.Errorf("heartbeat details: %w", err))
+		}
+	}
+
 	getters := make(map[protoreflect.FullName]string, len(tables.NamespaceIDs))
 	for name, path := range tables.NamespaceIDs {
 		g, err := stringGetter("namespace ID", name, path)
@@ -403,6 +422,19 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		nsGetters:  getters,
 		runGetters: runs,
 	}, nil
+}
+
+// checkPayloadsField returns an error unless name is a singular Payloads field.
+func checkPayloadsField(name protoreflect.FullName) error {
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	f, ok := d.(protoreflect.FieldDescriptor)
+	if !ok || f.IsList() || f.IsMap() || f.Message() == nil || f.Message().FullName() != payloadsMessage {
+		return fmt.Errorf("%s is not a singular Payloads field", name)
+	}
+	return nil
 }
 
 // hasStringField reports whether the message called name has a singular
@@ -461,12 +493,32 @@ func stringGetter(what string, name protoreflect.FullName, path string) (string,
 // isPublicMessage matches the first public API message on a path that can hold
 // a payload. proxy.VisitPayloads covers everything below it. Payload itself is
 // left to isServerPayload, because proxy.VisitPayloads does not accept one.
-func (c *payloadClassifier) isPublicMessage(vt VisitType, _ VisitPath) bool {
+func (c *payloadClassifier) isPublicMessage(vt VisitType, path VisitPath) bool {
 	md, ok := vt.AsMessage()
-	return ok && !vt.Cycle &&
+	matched := ok && !vt.Cycle &&
 		strings.HasPrefix(string(md.FullName()), publicAPIPrefix) &&
 		md.FullName() != payloadMessage &&
 		c.canReachPayload(md)
+	if matched {
+		// Record the use now; the invocation only runs at generation time.
+		c.heartbeatField(path)
+	}
+	return matched
+}
+
+// heartbeatField returns the HeartbeatDetails field the message at the end of
+// path is held by, marking it used, or "" if there is none. The path ends with
+// the message, and the field holding it comes before.
+func (c *payloadClassifier) heartbeatField(path VisitPath) protoreflect.FullName {
+	if len(path) < 2 {
+		return ""
+	}
+	f, ok := path[len(path)-2].AsField()
+	if !ok || !c.tables.HeartbeatDetails[f.FullName()] {
+		return ""
+	}
+	c.used[f.FullName()] = true
+	return f.FullName()
 }
 
 // isServerPayload matches a Payload held directly by a server-internal message.
@@ -697,7 +749,7 @@ func (c *payloadClassifier) isInertField(f protoreflect.FieldDescriptor) bool {
 // the server has since removed.
 func (c *payloadClassifier) unused() error {
 	var names []protoreflect.FullName
-	for _, n := range slices.Concat(keys(c.tables.EventBlobs), keys(c.tables.Opaque), keys(c.tables.Helpers), keys(c.tables.Ignored), keys(c.tables.NamespaceIDs), keys(c.tables.RunIDs)) {
+	for _, n := range slices.Concat(keys(c.tables.EventBlobs), keys(c.tables.Opaque), keys(c.tables.Helpers), keys(c.tables.Ignored), keys(c.tables.HeartbeatDetails), keys(c.tables.NamespaceIDs), keys(c.tables.RunIDs)) {
 		if !c.used[n] {
 			names = append(names, n)
 		}

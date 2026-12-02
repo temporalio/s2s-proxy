@@ -31,7 +31,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			ctx = withRun(ctx, RunRef{NamespaceID: y1.GetExecutionInfo().GetNamespaceId(), WorkflowID: y1.GetExecutionInfo().GetWorkflowId(), RunID: y1.GetExecutionState().GetRunId(), TaskQueue: y1.GetExecutionInfo().GetTaskQueue()})
 			for _, val1 := range y1.GetActivityInfos() {
 				y2 := val1.GetLastHeartbeatDetails()
-				if err := visitMessage(ctx, opts, y2); err != nil {
+				if err := visitMessage(withHeartbeatDetails(ctx), opts, y2); err != nil {
 					return err
 				}
 				y3 := val1.GetRetryLastFailure()
@@ -110,7 +110,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			ctx = withRun(ctx, RunRef{NamespaceID: y2.GetExecutionInfo().GetNamespaceId(), WorkflowID: y2.GetExecutionInfo().GetWorkflowId(), RunID: y2.GetExecutionState().GetRunId(), TaskQueue: y2.GetExecutionInfo().GetTaskQueue()})
 			for _, val1 := range y2.GetActivityInfos() {
 				y3 := val1.GetLastHeartbeatDetails()
-				if err := visitMessage(ctx, opts, y3); err != nil {
+				if err := visitMessage(withHeartbeatDetails(ctx), opts, y3); err != nil {
 					return err
 				}
 				y4 := val1.GetRetryLastFailure()
@@ -227,7 +227,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
 					ctx = withRun(ctx, RunRef{NamespaceID: x1.GetNamespaceId(), WorkflowID: x1.GetWorkflowId(), RunID: x1.GetRunId()})
 					y1 := x1.GetDetails()
-					if err := visitMessage(ctx, opts, y1); err != nil {
+					if err := visitMessage(withHeartbeatDetails(ctx), opts, y1); err != nil {
 						return err
 					}
 					y2 := x1.GetLastFailure()
@@ -302,7 +302,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 							for _, val1 := range y4.GetUpdatedActivityInfos() {
 								y6 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y6); err != nil {
+								if err := visitMessage(withHeartbeatDetails(ctx), opts, y6); err != nil {
 									return err
 								}
 								y7 := val1.GetRetryLastFailure()
@@ -352,7 +352,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							ctx = withRun(ctx, RunRef{NamespaceID: y4.GetExecutionInfo().GetNamespaceId(), WorkflowID: y4.GetExecutionInfo().GetWorkflowId(), RunID: y4.GetExecutionState().GetRunId(), TaskQueue: y4.GetExecutionInfo().GetTaskQueue()})
 							for _, val1 := range y4.GetActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y5); err != nil {
+								if err := visitMessage(withHeartbeatDetails(ctx), opts, y5); err != nil {
 									return err
 								}
 								y6 := val1.GetRetryLastFailure()
@@ -435,7 +435,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					ctx = withRun(ctx, RunRef{NamespaceID: y1.GetExecutionInfo().GetNamespaceId(), WorkflowID: y1.GetExecutionInfo().GetWorkflowId(), RunID: y1.GetExecutionState().GetRunId(), TaskQueue: y1.GetExecutionInfo().GetTaskQueue()})
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
-						if err := visitMessage(ctx, opts, y2); err != nil {
+						if err := visitMessage(withHeartbeatDetails(ctx), opts, y2); err != nil {
 							return err
 						}
 						y3 := val1.GetRetryLastFailure()
@@ -558,7 +558,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
 					ctx = withRun(ctx, RunRef{NamespaceID: x1.GetNamespaceId(), WorkflowID: x1.GetWorkflowId(), RunID: x1.GetRunId()})
 					y1 := x1.GetDetails()
-					if err := visitMessage(ctx, opts, y1); err != nil {
+					if err := visitMessage(withHeartbeatDetails(ctx), opts, y1); err != nil {
 						return err
 					}
 					y2 := x1.GetLastFailure()
@@ -633,7 +633,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 							for _, val1 := range y4.GetUpdatedActivityInfos() {
 								y6 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y6); err != nil {
+								if err := visitMessage(withHeartbeatDetails(ctx), opts, y6); err != nil {
 									return err
 								}
 								y7 := val1.GetRetryLastFailure()
@@ -683,7 +683,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							ctx = withRun(ctx, RunRef{NamespaceID: y4.GetExecutionInfo().GetNamespaceId(), WorkflowID: y4.GetExecutionInfo().GetWorkflowId(), RunID: y4.GetExecutionState().GetRunId(), TaskQueue: y4.GetExecutionInfo().GetTaskQueue()})
 							for _, val1 := range y4.GetActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y5); err != nil {
+								if err := visitMessage(withHeartbeatDetails(ctx), opts, y5); err != nil {
 									return err
 								}
 								y6 := val1.GetRetryLastFailure()
@@ -766,7 +766,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					ctx = withRun(ctx, RunRef{NamespaceID: y1.GetExecutionInfo().GetNamespaceId(), WorkflowID: y1.GetExecutionInfo().GetWorkflowId(), RunID: y1.GetExecutionState().GetRunId(), TaskQueue: y1.GetExecutionInfo().GetTaskQueue()})
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
-						if err := visitMessage(ctx, opts, y2); err != nil {
+						if err := visitMessage(withHeartbeatDetails(ctx), opts, y2); err != nil {
 							return err
 						}
 						y3 := val1.GetRetryLastFailure()
@@ -898,7 +898,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
 					ctx = withRun(ctx, RunRef{NamespaceID: x1.GetNamespaceId(), WorkflowID: x1.GetWorkflowId(), RunID: x1.GetRunId()})
 					y2 := x1.GetDetails()
-					if err := visitMessage(ctx, opts, y2); err != nil {
+					if err := visitMessage(withHeartbeatDetails(ctx), opts, y2); err != nil {
 						return err
 					}
 					y3 := x1.GetLastFailure()
@@ -973,7 +973,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							}
 							for _, val1 := range y5.GetUpdatedActivityInfos() {
 								y7 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y7); err != nil {
+								if err := visitMessage(withHeartbeatDetails(ctx), opts, y7); err != nil {
 									return err
 								}
 								y8 := val1.GetRetryLastFailure()
@@ -1023,7 +1023,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							ctx = withRun(ctx, RunRef{NamespaceID: y5.GetExecutionInfo().GetNamespaceId(), WorkflowID: y5.GetExecutionInfo().GetWorkflowId(), RunID: y5.GetExecutionState().GetRunId(), TaskQueue: y5.GetExecutionInfo().GetTaskQueue()})
 							for _, val1 := range y5.GetActivityInfos() {
 								y6 := val1.GetLastHeartbeatDetails()
-								if err := visitMessage(ctx, opts, y6); err != nil {
+								if err := visitMessage(withHeartbeatDetails(ctx), opts, y6); err != nil {
 									return err
 								}
 								y7 := val1.GetRetryLastFailure()
@@ -1106,7 +1106,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					ctx = withRun(ctx, RunRef{NamespaceID: y2.GetExecutionInfo().GetNamespaceId(), WorkflowID: y2.GetExecutionInfo().GetWorkflowId(), RunID: y2.GetExecutionState().GetRunId(), TaskQueue: y2.GetExecutionInfo().GetTaskQueue()})
 					for _, val1 := range y2.GetActivityInfos() {
 						y3 := val1.GetLastHeartbeatDetails()
-						if err := visitMessage(ctx, opts, y3); err != nil {
+						if err := visitMessage(withHeartbeatDetails(ctx), opts, y3); err != nil {
 							return err
 						}
 						y4 := val1.GetRetryLastFailure()
@@ -1230,7 +1230,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
 						ctx = withRun(ctx, RunRef{NamespaceID: x1.GetNamespaceId(), WorkflowID: x1.GetWorkflowId(), RunID: x1.GetRunId()})
 						y1 := x1.GetDetails()
-						if err := visitMessage(ctx, opts, y1); err != nil {
+						if err := visitMessage(withHeartbeatDetails(ctx), opts, y1); err != nil {
 							return err
 						}
 						y2 := x1.GetLastFailure()
@@ -1305,7 +1305,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								}
 								for _, val2 := range y4.GetUpdatedActivityInfos() {
 									y6 := val2.GetLastHeartbeatDetails()
-									if err := visitMessage(ctx, opts, y6); err != nil {
+									if err := visitMessage(withHeartbeatDetails(ctx), opts, y6); err != nil {
 										return err
 									}
 									y7 := val2.GetRetryLastFailure()
@@ -1355,7 +1355,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								ctx = withRun(ctx, RunRef{NamespaceID: y4.GetExecutionInfo().GetNamespaceId(), WorkflowID: y4.GetExecutionInfo().GetWorkflowId(), RunID: y4.GetExecutionState().GetRunId(), TaskQueue: y4.GetExecutionInfo().GetTaskQueue()})
 								for _, val2 := range y4.GetActivityInfos() {
 									y5 := val2.GetLastHeartbeatDetails()
-									if err := visitMessage(ctx, opts, y5); err != nil {
+									if err := visitMessage(withHeartbeatDetails(ctx), opts, y5); err != nil {
 										return err
 									}
 									y6 := val2.GetRetryLastFailure()
@@ -1438,7 +1438,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						ctx = withRun(ctx, RunRef{NamespaceID: y1.GetExecutionInfo().GetNamespaceId(), WorkflowID: y1.GetExecutionInfo().GetWorkflowId(), RunID: y1.GetExecutionState().GetRunId(), TaskQueue: y1.GetExecutionInfo().GetTaskQueue()})
 						for _, val2 := range y1.GetActivityInfos() {
 							y2 := val2.GetLastHeartbeatDetails()
-							if err := visitMessage(ctx, opts, y2); err != nil {
+							if err := visitMessage(withHeartbeatDetails(ctx), opts, y2); err != nil {
 								return err
 							}
 							y3 := val2.GetRetryLastFailure()
@@ -1605,7 +1605,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
 						ctx = withRun(ctx, RunRef{NamespaceID: x2.GetNamespaceId(), WorkflowID: x2.GetWorkflowId(), RunID: x2.GetRunId()})
 						y1 := x2.GetDetails()
-						if err := visitMessage(ctx, opts, y1); err != nil {
+						if err := visitMessage(withHeartbeatDetails(ctx), opts, y1); err != nil {
 							return err
 						}
 						y2 := x2.GetLastFailure()
@@ -1680,7 +1680,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								}
 								for _, val1 := range y4.GetUpdatedActivityInfos() {
 									y6 := val1.GetLastHeartbeatDetails()
-									if err := visitMessage(ctx, opts, y6); err != nil {
+									if err := visitMessage(withHeartbeatDetails(ctx), opts, y6); err != nil {
 										return err
 									}
 									y7 := val1.GetRetryLastFailure()
@@ -1730,7 +1730,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								ctx = withRun(ctx, RunRef{NamespaceID: y4.GetExecutionInfo().GetNamespaceId(), WorkflowID: y4.GetExecutionInfo().GetWorkflowId(), RunID: y4.GetExecutionState().GetRunId(), TaskQueue: y4.GetExecutionInfo().GetTaskQueue()})
 								for _, val1 := range y4.GetActivityInfos() {
 									y5 := val1.GetLastHeartbeatDetails()
-									if err := visitMessage(ctx, opts, y5); err != nil {
+									if err := visitMessage(withHeartbeatDetails(ctx), opts, y5); err != nil {
 										return err
 									}
 									y6 := val1.GetRetryLastFailure()
@@ -1813,7 +1813,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						ctx = withRun(ctx, RunRef{NamespaceID: y1.GetExecutionInfo().GetNamespaceId(), WorkflowID: y1.GetExecutionInfo().GetWorkflowId(), RunID: y1.GetExecutionState().GetRunId(), TaskQueue: y1.GetExecutionInfo().GetTaskQueue()})
 						for _, val1 := range y1.GetActivityInfos() {
 							y2 := val1.GetLastHeartbeatDetails()
-							if err := visitMessage(ctx, opts, y2); err != nil {
+							if err := visitMessage(withHeartbeatDetails(ctx), opts, y2); err != nil {
 								return err
 							}
 							y3 := val1.GetRetryLastFailure()
@@ -1946,7 +1946,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				}
 				for _, val1 := range y4.GetUpdatedActivityInfos() {
 					y6 := val1.GetLastHeartbeatDetails()
-					if err := visitMessage(ctx, opts, y6); err != nil {
+					if err := visitMessage(withHeartbeatDetails(ctx), opts, y6); err != nil {
 						return err
 					}
 					y7 := val1.GetRetryLastFailure()
@@ -1996,7 +1996,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				ctx = withRun(ctx, RunRef{NamespaceID: y4.GetExecutionInfo().GetNamespaceId(), WorkflowID: y4.GetExecutionInfo().GetWorkflowId(), RunID: y4.GetExecutionState().GetRunId(), TaskQueue: y4.GetExecutionInfo().GetTaskQueue()})
 				for _, val1 := range y4.GetActivityInfos() {
 					y5 := val1.GetLastHeartbeatDetails()
-					if err := visitMessage(ctx, opts, y5); err != nil {
+					if err := visitMessage(withHeartbeatDetails(ctx), opts, y5); err != nil {
 						return err
 					}
 					y6 := val1.GetRetryLastFailure()

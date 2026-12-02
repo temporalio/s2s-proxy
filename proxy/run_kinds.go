@@ -317,6 +317,10 @@ func (o runObserver) SystemPassed(ns string) {
 	metrics.EncryptionSystemPassed.WithLabelValues(ns).Inc()
 }
 
+func (o runObserver) SystemSealed(ns, reason string) {
+	metrics.EncryptionSystemSealed.WithLabelValues(ns, reason).Inc()
+}
+
 func (o runObserver) RunNotFound(ns string) {
 	metrics.EncryptionRunNotFound.WithLabelValues(ns).Inc()
 }

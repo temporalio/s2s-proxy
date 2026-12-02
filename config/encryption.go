@@ -61,19 +61,28 @@ type (
 	// Enabled is set, so a broken policy gets reported before someone switches
 	// it on.
 	//
-	// With SystemWorkflows, payloads of the server's own system workflows, the
-	// runs on its reserved per-namespace task queues and every run in the
-	// temporal-system namespace (schedules, batch operations, worker
-	// deployments), cross unsealed so the peer's server can run them after a
-	// handover. Customer payloads nested inside them, such as the input of the
-	// workflow a schedule starts, stay sealed, and so do customer failures
-	// nested inside them when Failures is set, and their own failures' text.
-	// Their memos are customer data too and are sealed, except for the keys the
-	// server writes and reads itself (ScheduleInfo, batch_operation_*,
-	// WorkerDeploymentMemo). Search attributes stay readable, as for every
-	// run, and so do the details of a serverless compute provider or scaler in
-	// a worker deployment's compute config, which the server reads. Telling
-	// those runs apart takes the admin service's
+	// With SystemWorkflows, the server's own system workflows, the runs on its
+	// reserved per-namespace task queues and every run in the temporal-system
+	// namespace (schedules, batch operations, worker deployments), keep what
+	// the peer's server needs to run them after a handover readable, and
+	// everything else on those runs is sealed whole. Readable are the payloads
+	// of the server message types the proxy lists, SDK marker details,
+	// activity results and heartbeat details, the input of the signals the
+	// server sends its own runs (sync-validation-status), and the memo keys
+	// the server writes and reads itself (ScheduleInfo, batch_operation_*,
+	// WorkerDeploymentMemo). Customer payloads nested inside the readable ones,
+	// such as the input of the workflow a schedule starts, stay sealed, and so
+	// do customer failures nested inside them when Failures is set, and their
+	// own failures' text. Other memo keys are customer data and are sealed.
+	// Each payload sealed whole is counted in
+	// enc_system_payloads_sealed_total, by reason: unlisted_type,
+	// unlisted_position, or undecodable for a listed type the proxy cannot
+	// decode. A server upgrade that adds a
+	// system workflow type makes that workflow fail on the peer after a
+	// handover until the proxy lists it. Search attributes stay readable, as
+	// for every run, and so do the details of a serverless compute provider or
+	// scaler in a worker deployment's compute config, which the server reads.
+	// Telling those runs apart takes the admin service's
 	// GetWorkflowExecutionRawHistoryV2, which reads a run's started event and is
 	// one of the few calls a namespace in handover still answers, and
 	// DescribeNamespace when a run's namespace has to be looked up. Both go to
@@ -90,8 +99,14 @@ type (
 	// replicated, don't roll the receiving proxy back or turn it off there. The
 	// server protos the proxy is built with must be at least as new as the
 	// servers on both sides: a system payload with fields or types the proxy
-	// does not know fails to seal, stalling replication, and is passed to the
-	// local cluster unopened, counted in enc_nested_open_skipped_total.
+	// does not know is sealed whole, counted as undecodable, so a run whose
+	// worker reads it fails on the peer after a handover, and when opening it
+	// is passed to the local cluster unopened, counted in
+	// enc_nested_open_skipped_total. A listed type an older server wrote with
+	// fields since removed is sealed whole the same way. That
+	// counter also counts payloads the peer sealed whole for being unlisted,
+	// since opening runs the nested visit over what it just opened, so a rise
+	// there alongside enc_system_payloads_sealed_total on the peer is expected.
 	EncryptionConfig struct {
 		// Seal payloads leaving for the peer, which requires Default to be set.
 		// Opening does not depend on it: with Enabled off but Default still set,
@@ -103,8 +118,9 @@ type (
 		// must restore them, so upgrade it first: one that does not leaves the
 		// "Encoded failure" placeholder in place of the message
 		Failures bool `yaml:"failures,omitempty"`
-		// Leave the payloads of the server's own system workflows readable, as
-		// described above, rather than sealing them like any other. Requires
+		// Leave what the server's own system workflows need readable, as
+		// described above, and seal the rest whole, rather than sealing them
+		// like any other. Requires
 		// Default. Off, they are sealed whole and no run is looked up. Applies to
 		// opening as well, so turn it on for the receiving proxy first
 		SystemWorkflows bool `yaml:"systemWorkflows,omitempty"`

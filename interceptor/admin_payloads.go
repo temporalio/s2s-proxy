@@ -37,6 +37,11 @@ type AdminVisitOptions struct {
 	// has to open the encoded attributes before restoring them, while sealing has
 	// to encode them before they are sealed.
 	FailuresAfter bool
+
+	// sealedWhole, when set, is told of each payload visitNested hands to the
+	// visitor whole because sealing could not look into it or keep it readable,
+	// and the reason, for metrics.
+	sealedWhole func(p *common.Payload, reason string)
 }
 
 // VisitAdminPayloads calls opts.Payloads.Visitor for every payload in msg, an
@@ -146,6 +151,23 @@ func memoKeyOf(ctx context.Context, p *common.Payload) (string, bool) {
 	keys, _ := ctx.Value(memoKeysKey{}).(map[*common.Payload]string)
 	key, ok := keys[p]
 	return key, ok
+}
+
+// heartbeatDetailsKey is the context key holding true while heartbeat details
+// are being visited.
+type heartbeatDetailsKey struct{}
+
+// withHeartbeatDetails returns ctx marked as visiting heartbeat details. They
+// reach the payload visitor as a bare Payloads whose parent says nothing about
+// the field, so the generated visitor tags them.
+func withHeartbeatDetails(ctx context.Context) context.Context {
+	return context.WithValue(ctx, heartbeatDetailsKey{}, true)
+}
+
+// inHeartbeatDetails reports whether ctx was marked by withHeartbeatDetails.
+func inHeartbeatDetails(ctx context.Context) bool {
+	v, _ := ctx.Value(heartbeatDetailsKey{}).(bool)
+	return v
 }
 
 // memoContextHook is a proxy.VisitPayloadsOptions ContextHook that calls

@@ -628,3 +628,39 @@ func TestVisitRunHistoryBlobWithoutRun(t *testing.T) {
 	require.NoError(t, visitRunHistoryBlob(context.Background(), opts, eventsOn(t, "temporal-sys-per-ns-tq", "start")))
 	require.Nil(t, ref)
 }
+
+func TestVisitAdminPayloadsTagsHeartbeatDetails(t *testing.T) {
+	msg := &adminservice.StreamWorkflowReplicationMessagesResponse{
+		Attributes: &adminservice.StreamWorkflowReplicationMessagesResponse_Messages{
+			Messages: &replication.WorkflowReplicationMessages{
+				ReplicationTasks: []*replication.ReplicationTask{
+					{Attributes: &replication.ReplicationTask_SyncActivityTaskAttributes{
+						SyncActivityTaskAttributes: &replication.SyncActivityTaskAttributes{
+							NamespaceId: "ns-a",
+							Details:     &common.Payloads{Payloads: []*common.Payload{{Data: []byte("details")}}},
+							LastFailure: &failure.Failure{
+								EncodedAttributes: &common.Payload{Data: []byte("failure")},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	seen := map[string]bool{}
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				for _, p := range in {
+					seen[string(p.GetData())] = inHeartbeatDetails(vctx)
+				}
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+
+	require.NoError(t, VisitAdminPayloads(context.Background(), msg, opts))
+	require.Equal(t, map[string]bool{"details": true, "failure": false}, seen)
+}

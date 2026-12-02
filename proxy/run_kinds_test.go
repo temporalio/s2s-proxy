@@ -73,6 +73,7 @@ type fakeRunObserver struct {
 }
 
 func (o *fakeRunObserver) SystemPassed(string)                     {}
+func (o *fakeRunObserver) SystemSealed(string, string)             {}
 func (o *fakeRunObserver) ClassifyFailed(string, error)            {}
 func (o *fakeRunObserver) NestedOpenSkipped(string, string, error) {}
 func (o *fakeRunObserver) RunNotFound(ns string) {
@@ -445,16 +446,19 @@ func TestRunObserverCounts(t *testing.T) {
 	var obs interceptor.RunObserver = newRunObserver(log.NewNoopLogger())
 
 	passed := testutil.ToFloat64(metrics.EncryptionSystemPassed.WithLabelValues("obs-ns"))
+	sealed := testutil.ToFloat64(metrics.EncryptionSystemSealed.WithLabelValues("obs-ns", "unlisted_type"))
 	missing := testutil.ToFloat64(metrics.EncryptionRunNotFound.WithLabelValues("obs-ns"))
 	failed := testutil.ToFloat64(metrics.EncryptionRunClassifyFailures.WithLabelValues("obs-ns"))
 	skipped := testutil.ToFloat64(metrics.EncryptionNestedOpenSkipped.WithLabelValues("decode_failed"))
 
 	obs.SystemPassed("obs-ns")
+	obs.SystemSealed("obs-ns", "unlisted_type")
 	obs.RunNotFound("obs-ns")
 	obs.ClassifyFailed("obs-ns", errors.New("boom"))
 	obs.NestedOpenSkipped("obs-ns", "decode_failed", errors.New("newer"))
 
 	require.Equal(t, passed+1, testutil.ToFloat64(metrics.EncryptionSystemPassed.WithLabelValues("obs-ns")))
+	require.Equal(t, sealed+1, testutil.ToFloat64(metrics.EncryptionSystemSealed.WithLabelValues("obs-ns", "unlisted_type")))
 	require.Equal(t, missing+1, testutil.ToFloat64(metrics.EncryptionRunNotFound.WithLabelValues("obs-ns")))
 	require.Equal(t, failed+1, testutil.ToFloat64(metrics.EncryptionRunClassifyFailures.WithLabelValues("obs-ns")))
 	require.Equal(t, skipped+1, testutil.ToFloat64(metrics.EncryptionNestedOpenSkipped.WithLabelValues("decode_failed")))

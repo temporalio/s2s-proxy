@@ -18,11 +18,12 @@ import (
 // cloneTables copies t so a test can edit it without touching the real tables.
 func cloneTables(t payloadTables) payloadTables {
 	return payloadTables{
-		EventBlobs:      maps.Clone(t.EventBlobs),
-		RunHistoryBlobs: maps.Clone(t.RunHistoryBlobs),
-		Opaque:          maps.Clone(t.Opaque),
-		Helpers:         maps.Clone(t.Helpers),
-		Ignored:         maps.Clone(t.Ignored),
+		EventBlobs:       maps.Clone(t.EventBlobs),
+		RunHistoryBlobs:  maps.Clone(t.RunHistoryBlobs),
+		HeartbeatDetails: maps.Clone(t.HeartbeatDetails),
+		Opaque:           maps.Clone(t.Opaque),
+		Helpers:          maps.Clone(t.Helpers),
+		Ignored:          maps.Clone(t.Ignored),
 
 		NamespaceIDs: maps.Clone(t.NamespaceIDs),
 		RunIDs:       maps.Clone(t.RunIDs),

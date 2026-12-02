@@ -54,7 +54,7 @@ func TestVisitNestedScheduleArgs(t *testing.T) {
 			before := proto.Clone(in).(*common.Payload)
 
 			var calls atomic.Int32
-			out, err := visitNested(context.Background(), in, sealOpts(&calls))
+			out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 			require.NoError(t, err)
 			require.EqualValues(t, 3, calls.Load())
 			require.True(t, proto.Equal(before, in), "input payload was modified")
@@ -79,7 +79,7 @@ func TestVisitNestedUnknownType(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
-			out, err := visitNested(context.Background(), &common.Payload{Metadata: md, Data: []byte("x")}, sealOpts(&calls))
+			out, err := visitNested(context.Background(), &common.Payload{Metadata: md, Data: []byte("x")}, sealOpts(&calls), nil)
 			require.Error(t, err)
 			require.Nil(t, out)
 			require.Zero(t, calls.Load())
@@ -91,7 +91,7 @@ func TestVisitNestedPlainJSON(t *testing.T) {
 	in := &common.Payload{Metadata: map[string][]byte{"encoding": []byte("json/plain")}, Data: []byte(`{"a":1}`)}
 
 	var calls atomic.Int32
-	out, err := visitNested(context.Background(), in, sealOpts(&calls))
+	out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 	require.NoError(t, err)
 	require.Same(t, in, out)
 	require.Zero(t, calls.Load())
@@ -105,7 +105,7 @@ func TestVisitNestedNoPayloads(t *testing.T) {
 	require.NoError(t, err)
 
 	var calls atomic.Int32
-	out, err := visitNested(context.Background(), in, sealOpts(&calls))
+	out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 	require.NoError(t, err)
 	require.Same(t, in, out)
 	require.Zero(t, calls.Load())
@@ -120,7 +120,7 @@ func TestVisitNestedUncoveredType(t *testing.T) {
 	require.NoError(t, err)
 
 	var calls atomic.Int32
-	out, err := visitNested(context.Background(), in, sealOpts(&calls))
+	out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 	require.ErrorContains(t, err, "temporal.server.api.persistence.v1.ActivityInfo")
 	require.Nil(t, out)
 	require.Zero(t, calls.Load())
@@ -132,7 +132,7 @@ func TestVisitNestedPayloadFreeType(t *testing.T) {
 	require.NoError(t, err)
 
 	var calls atomic.Int32
-	out, err := visitNested(context.Background(), in, sealOpts(&calls))
+	out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 	require.NoError(t, err)
 	require.Same(t, in, out)
 	require.Zero(t, calls.Load())
@@ -162,7 +162,7 @@ func TestVisitNestedBarePayload(t *testing.T) {
 	require.NoError(t, err)
 
 	var calls atomic.Int32
-	out, err := visitNested(context.Background(), in, sealOpts(&calls))
+	out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 	require.NoError(t, err)
 	require.Same(t, in, out)
 	require.Zero(t, calls.Load())
@@ -207,7 +207,7 @@ func TestVisitNestedRequiresVisitor(t *testing.T) {
 		"no visitor": {PayloadOptions: &proxy.VisitPayloadsOptions{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := visitNested(context.Background(), in, opts)
+			_, err := visitNested(context.Background(), in, opts, nil)
 			require.ErrorContains(t, err, "requires a payload visitor")
 		})
 	}
@@ -227,7 +227,7 @@ func TestVisitNestedSystemMessages(t *testing.T) {
 		require.NoError(t, err)
 
 		var calls atomic.Int32
-		out, err := visitNested(context.Background(), in, sealOpts(&calls))
+		out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, calls.Load())
 
@@ -241,7 +241,7 @@ func TestVisitNestedSystemMessages(t *testing.T) {
 		require.NoError(t, err)
 
 		var calls atomic.Int32
-		out, err := visitNested(context.Background(), in, sealOpts(&calls))
+		out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 		require.NoError(t, err)
 		require.EqualValues(t, 3, calls.Load())
 
@@ -264,7 +264,7 @@ func TestVisitNestedWrapper(t *testing.T) {
 		require.NoError(t, err)
 
 		var calls atomic.Int32
-		out, err := visitNested(context.Background(), in, sealOpts(&calls))
+		out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 		require.NoError(t, err)
 		require.Same(t, in, out)
 		require.Zero(t, calls.Load())
@@ -277,7 +277,7 @@ func TestVisitNestedWrapper(t *testing.T) {
 		require.NoError(t, err)
 
 		var calls atomic.Int32
-		out, err := visitNested(context.Background(), in, sealOpts(&calls))
+		out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 		require.NoError(t, err)
 		require.EqualValues(t, 3, calls.Load())
 
@@ -301,7 +301,7 @@ func TestVisitNestedWrapper(t *testing.T) {
 		}
 
 		var calls atomic.Int32
-		_, err := visitNested(context.Background(), p, sealOpts(&calls))
+		_, err := visitNested(context.Background(), p, sealOpts(&calls), nil)
 		require.ErrorContains(t, err, "nested too deep")
 		require.Zero(t, calls.Load())
 	})
@@ -313,7 +313,9 @@ func unknownField() []byte {
 }
 
 // A binary/protobuf message with fields this proxy's protos do not know could
-// hold a payload no visitor sees, so it is refused, at any depth.
+// hold a payload no visitor sees, so it is a decode error, at any depth.
+// Opening passes such a payload on; sealing seals it whole (see
+// TestVisitNestedSealsBadWrappersWhole).
 func TestVisitNestedRefusesUnknownFields(t *testing.T) {
 	for name, edit := range map[string]func(*schedulespb.StartScheduleArgs){
 		"top level": func(a *schedulespb.StartScheduleArgs) { a.ProtoReflect().SetUnknown(unknownField()) },
@@ -334,7 +336,7 @@ func TestVisitNestedRefusesUnknownFields(t *testing.T) {
 			require.NoError(t, err)
 
 			var calls atomic.Int32
-			out, err := visitNested(context.Background(), in, sealOpts(&calls))
+			out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
 			require.Nil(t, out)
 			var decodeErr *nestedDecodeError
 			require.ErrorAs(t, err, &decodeErr)
@@ -367,10 +369,80 @@ func TestVisitNestedDecodeFailuresAreTyped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
-			_, err := visitNested(context.Background(), tc.p, sealOpts(&calls))
+			_, err := visitNested(context.Background(), tc.p, sealOpts(&calls), nil)
 			var decodeErr *nestedDecodeError
 			require.ErrorAs(t, err, &decodeErr)
 			require.Equal(t, tc.reason, decodeErr.reason)
+		})
+	}
+}
+
+// When sealing, a payload this proxy cannot see into is handed whole to the
+// visitor and sealed, not an error, and reported with its reason: a wrapper is
+// no listed type, and a listed type that does not decode cleanly, such as one
+// an older server wrote with fields since removed, is undecodable. Opening,
+// with no wrapped, still reports them all.
+func TestVisitNestedSealsBadWrappersWhole(t *testing.T) {
+	pc := converter.NewProtoJSONPayloadConverter()
+	wrap := func(p *common.Payload) *common.Payload {
+		out, err := pc.ToPayload(&common.Payloads{Payloads: []*common.Payload{p}})
+		require.NoError(t, err)
+		return out
+	}
+
+	garbage := &common.Payload{Metadata: map[string][]byte{
+		"encoding": []byte("json/protobuf"), "messageType": []byte(payloadsName),
+	}, Data: []byte("garbage")}
+
+	unknown := &common.Payload{Metadata: map[string][]byte{
+		"encoding": []byte("binary/protobuf"), "messageType": []byte(payloadsName),
+	}}
+	data, err := proto.Marshal(&common.Payloads{Payloads: []*common.Payload{{Data: []byte("x")}}})
+	require.NoError(t, err)
+	unknown.Data = append(data, unknownField()...)
+
+	deep := &common.Payload{Metadata: map[string][]byte{"encoding": []byte("json/plain")}, Data: []byte("1")}
+	for range maxWrapperDepth + 2 {
+		deep = wrap(deep)
+	}
+
+	args := scheduleArgs()
+	args.ProtoReflect().SetUnknown(unknownField())
+	listed, err := converter.NewProtoPayloadConverter().ToPayload(args)
+	require.NoError(t, err)
+
+	listedJSON := &common.Payload{Metadata: map[string][]byte{
+		"encoding": []byte("json/protobuf"), "messageType": []byte("temporal.server.api.schedule.v1.StartScheduleArgs"),
+	}, Data: []byte(`{"fromTheFuture":1}`)}
+
+	readable := func(*common.Payload) bool { return true }
+	for name, tc := range map[string]struct {
+		p      *common.Payload
+		reason string
+	}{
+		"undecodable":                       {garbage, unlistedType},
+		"undecodable, wrapped":              {wrap(garbage), unlistedType},
+		"unknown fields":                    {unknown, unlistedType},
+		"unknown fields, wrapped":           {wrap(unknown), unlistedType},
+		"too deep":                          {deep, unlistedType},
+		"listed type, unknown fields":       {listed, undecodable},
+		"listed type, unknown fields, wrap": {wrap(listed), undecodable},
+		"listed type, bad json":             {listedJSON, undecodable},
+		"listed type, bad json, wrapped":    {wrap(listedJSON), undecodable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			var reasons []string
+			opts := sealOpts(&calls)
+			opts.sealedWhole = func(_ *common.Payload, reason string) { reasons = append(reasons, reason) }
+			_, err := visitNested(context.Background(), tc.p, opts, readable)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, calls.Load(), "the bad payload is handed whole to the visitor")
+			require.Equal(t, []string{tc.reason}, reasons)
+
+			_, err = visitNested(context.Background(), tc.p, sealOpts(&calls), nil)
+			var decodeErr *nestedDecodeError
+			require.ErrorAs(t, err, &decodeErr, "opening is unchanged")
 		})
 	}
 }

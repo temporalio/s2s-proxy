@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/temporalio/s2s-proxy/config"
@@ -1186,8 +1187,14 @@ func (f *fakeRuns) runIDs() []string {
 // not found, "ns: err" for failed, and "ns/reason" for
 // skipped.
 type recordingRunObserver struct {
-	mu                                sync.Mutex
-	passed, notFound, failed, skipped []string
+	mu                                        sync.Mutex
+	passed, notFound, failed, skipped, sealed []string
+}
+
+func (o *recordingRunObserver) SystemSealed(ns, reason string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sealed = append(o.sealed, ns+"/"+reason)
 }
 
 func (o *recordingRunObserver) NestedOpenSkipped(ns, reason string, _ error) {
@@ -1415,9 +1422,9 @@ func TestAdminEncryptorOpenPassesUndecodableSystemPayload(t *testing.T) {
 	require.Empty(t, obs.failed)
 }
 
-// Sealing the same payload fails the message: it could hold customer data no
-// visitor sees.
-func TestAdminEncryptorSealFailsUndecodableSystemPayload(t *testing.T) {
+// Sealing the same payload seals it whole: its type is not on the readable
+// list, so whatever it holds crosses sealed.
+func TestAdminEncryptorSealsUndecodableSystemPayload(t *testing.T) {
 	obs := &recordingRunObserver{}
 	cfg := reverseConfig(realVault(t, crypto.BindingPermissive))
 	cfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
@@ -1429,9 +1436,10 @@ func TestAdminEncryptorSealFailsUndecodableSystemPayload(t *testing.T) {
 			historyTask(t, "run-a", undecodableSystemInput()),
 		)}})
 
-	err := cs.RecvMsg(new(adminservice.StreamWorkflowReplicationMessagesResponse))
-	var visitErr *VisitError
-	require.ErrorAs(t, err, &visitErr)
+	got := new(adminservice.StreamWorkflowReplicationMessagesResponse)
+	require.NoError(t, cs.RecvMsg(got))
+	in := inputInBlob(t, got.GetMessages().GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.Equal(t, 1, sealedCount(in))
 	require.Empty(t, obs.skipped)
 }
 
@@ -1448,9 +1456,12 @@ func TestAdminEncryptorUnarySystemRunErrorDetails(t *testing.T) {
 			cfg.RunObserver = obs
 			e := requireAdminEncryptor(t, cfg)
 
+			// A type on the readable list, so a system run's stays readable.
+			listed, err := converter.NewProtoPayloadConverter().ToPayload(&schedulespb.CancelWorkflowRequest{Reason: "detail"})
+			require.NoError(t, err)
 			st, err := status.New(codes.FailedPrecondition, "nope").WithDetails(&errordetails.QueryFailedFailure{
 				Failure: &failure.Failure{FailureInfo: &failure.Failure_ApplicationFailureInfo{
-					ApplicationFailureInfo: &failure.ApplicationFailureInfo{Details: payloads("detail")},
+					ApplicationFailureInfo: &failure.ApplicationFailureInfo{Details: &common.Payloads{Payloads: []*common.Payload{listed}}},
 				}},
 			})
 			require.NoError(t, err)
@@ -1470,7 +1481,8 @@ func TestAdminEncryptorUnarySystemRunErrorDetails(t *testing.T) {
 
 			require.Equal(t, []RunRef{{NamespaceID: "id-a", WorkflowID: "wf-" + run, RunID: run}}, runs.calls)
 			if system {
-				require.Equal(t, []string{"detail"}, data(detail))
+				require.Len(t, detail.GetPayloads(), 1)
+				require.True(t, proto.Equal(listed, detail.GetPayloads()[0]), "got %v", detail)
 				require.Equal(t, []string{"id-a"}, obs.passed)
 			} else {
 				require.Equal(t, 1, sealedCount(detail))
@@ -1799,4 +1811,469 @@ func TestAdminEncryptorLeavesComputeDetailsReadable(t *testing.T) {
 	require.Equal(t, "scaler-details", string(group.GetScaler().GetDetails().GetData()))
 
 	require.Equal(t, 1, sealedCount(inputInBlob(t, tasks[1].GetHistoryTaskAttributes().GetEvents())))
+}
+
+// eventsTask is a history task for run in namespace id-a carrying events.
+func eventsTask(t *testing.T, run string, events ...*history.HistoryEvent) *replication.ReplicationTask {
+	t.Helper()
+
+	blob, err := serializer.SerializeEvents(events)
+	require.NoError(t, err)
+
+	return &replication.ReplicationTask{
+		Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+			HistoryTaskAttributes: &replication.HistoryTaskAttributes{
+				NamespaceId: "id-a",
+				WorkflowId:  "wf-" + run,
+				RunId:       run,
+				Events:      blob,
+			},
+		},
+	}
+}
+
+// signaledEvent is a signaled event whose input is ps.
+func signaledEvent(id int64, ps ...*common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   id,
+		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED,
+		Attributes: &history.HistoryEvent_WorkflowExecutionSignaledEventAttributes{
+			WorkflowExecutionSignaledEventAttributes: &history.WorkflowExecutionSignaledEventAttributes{
+				SignalName: "s",
+				Input:      &common.Payloads{Payloads: ps},
+			},
+		},
+	}
+}
+
+// terminatedEvent is a terminated event whose details are ps.
+func terminatedEvent(id int64, ps ...*common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   id,
+		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
+		Attributes: &history.HistoryEvent_WorkflowExecutionTerminatedEventAttributes{
+			WorkflowExecutionTerminatedEventAttributes: &history.WorkflowExecutionTerminatedEventAttributes{
+				Details: &common.Payloads{Payloads: ps},
+			},
+		},
+	}
+}
+
+// startedEvent is a started event whose input is ps.
+func startedEvent(id int64, ps ...*common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   id,
+		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+		Attributes: &history.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+			WorkflowExecutionStartedEventAttributes: &history.WorkflowExecutionStartedEventAttributes{
+				Input: &common.Payloads{Payloads: ps},
+			},
+		},
+	}
+}
+
+// markerEvent is a side effect marker whose data detail is ps, with a header
+// holding one json/plain value.
+func markerEvent(id int64, ps ...*common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   id,
+		EventType: enums.EVENT_TYPE_MARKER_RECORDED,
+		Attributes: &history.HistoryEvent_MarkerRecordedEventAttributes{
+			MarkerRecordedEventAttributes: &history.MarkerRecordedEventAttributes{
+				MarkerName: "SideEffect",
+				Details:    map[string]*common.Payloads{"data": {Payloads: ps}},
+			},
+		},
+	}
+}
+
+// activityCompletedEvent is an activity completed event whose result is ps.
+func activityCompletedEvent(id int64, ps ...*common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   id,
+		EventType: enums.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+		Attributes: &history.HistoryEvent_ActivityTaskCompletedEventAttributes{
+			ActivityTaskCompletedEventAttributes: &history.ActivityTaskCompletedEventAttributes{
+				Result: &common.Payloads{Payloads: ps},
+			},
+		},
+	}
+}
+
+// protoJSON encodes m as a json/protobuf payload.
+func protoJSON(t *testing.T, m proto.Message) *common.Payload {
+	t.Helper()
+
+	p, err := converter.NewProtoJSONPayloadConverter().ToPayload(m)
+	require.NoError(t, err)
+
+	return p
+}
+
+// wrappedPlain is a json/protobuf Payloads wrapping a json/protobuf Payloads
+// wrapping a json/plain payload holding an email address.
+func wrappedPlain(t *testing.T) *common.Payload {
+	t.Helper()
+
+	inner := protoJSON(t, &common.Payloads{Payloads: []*common.Payload{plainPayload(`{"email":"alice@example.com"}`)}})
+	return protoJSON(t, &common.Payloads{Payloads: []*common.Payload{inner}})
+}
+
+// sealSystemTask streams task through a sealing encryptor for which run-a is
+// a system run, and returns the task as it reached the wire.
+func sealSystemTask(t *testing.T, v Vault, task *replication.ReplicationTask) *replication.ReplicationTask {
+	t.Helper()
+
+	cfg := reverseConfig(v)
+	cfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+	return streamTask(t, requireAdminEncryptor(t, cfg), task)
+}
+
+// streamTask streams task through e and returns the task that came out.
+func streamTask(t *testing.T, e *AdminEncryptor, task *replication.ReplicationTask) *replication.ReplicationTask {
+	t.Helper()
+
+	cs := openStream(t, e, &fakeClientStream{ctx: t.Context(), err: io.EOF,
+		recv: []*adminservice.StreamWorkflowReplicationMessagesResponse{streamMessages(task)}})
+	got := new(adminservice.StreamWorkflowReplicationMessagesResponse)
+	require.NoError(t, cs.RecvMsg(got))
+
+	tasks := got.GetMessages().GetReplicationTasks()
+	require.Len(t, tasks, 1)
+	return tasks[0]
+}
+
+// eventsOf decodes the events of a history task.
+func eventsOf(t *testing.T, task *replication.ReplicationTask) []*history.HistoryEvent {
+	t.Helper()
+
+	events, err := serializer.DeserializeEvents(task.GetHistoryTaskAttributes().GetEvents())
+	require.NoError(t, err)
+
+	return events
+}
+
+func TestAdminEncryptorSealsSystemRunSignals(t *testing.T) {
+	task := sealSystemTask(t, realVault(t, crypto.BindingPermissive),
+		eventsTask(t, "run-a", signaledEvent(1, plainPayload(`{"email":"alice@example.com"}`))))
+
+	in := eventsOf(t, task)[0].GetWorkflowExecutionSignaledEventAttributes().GetInput()
+	require.Equal(t, 1, sealedCount(in))
+	require.NotContains(t, string(task.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+}
+
+func TestAdminEncryptorSealsSystemRunTerminateDetails(t *testing.T) {
+	task := sealSystemTask(t, realVault(t, crypto.BindingPermissive),
+		eventsTask(t, "run-a", terminatedEvent(1, plainPayload(`"terminated by alice"`))))
+
+	details := eventsOf(t, task)[0].GetWorkflowExecutionTerminatedEventAttributes().GetDetails()
+	require.Equal(t, 1, sealedCount(details))
+	require.NotContains(t, string(task.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+}
+
+// An older batch run's params are a json/plain input, which the server does
+// not read across clusters.
+func TestAdminEncryptorSealsSystemRunPlainInput(t *testing.T) {
+	task := sealSystemTask(t, realVault(t, crypto.BindingPermissive),
+		eventsTask(t, "run-a", startedEvent(1, plainPayload(`{"Reason":"alice"}`))))
+
+	in := eventsOf(t, task)[0].GetWorkflowExecutionStartedEventAttributes().GetInput()
+	require.Equal(t, 1, sealedCount(in))
+	require.NotContains(t, string(task.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+}
+
+func TestAdminEncryptorSealsUnlistedTypesOnSystemRuns(t *testing.T) {
+	task := sealSystemTask(t, realVault(t, crypto.BindingPermissive), eventsTask(t, "run-a",
+		signaledEvent(1, protoJSON(t, &common.WorkflowType{Name: "alice"})),
+		signaledEvent(2, undecodableSystemInput().GetPayloads()[0]),
+	))
+
+	for i, e := range eventsOf(t, task) {
+		require.Equal(t, 1, sealedCount(e.GetWorkflowExecutionSignaledEventAttributes().GetInput()), "event %d", i)
+	}
+	require.NotContains(t, string(task.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+}
+
+// Every payload sealed whole on a system run is counted with the reason, the
+// ones inside a wrapper and the wrappers sealed for being malformed too, and a
+// payload sealed whole is not also counted as passed.
+func TestAdminEncryptorCountsSealedSystemPayloads(t *testing.T) {
+	garbage := typedPayload(converter.MetadataEncodingProtoJSON, payloadsName)
+	garbage.Data = []byte(`not json, alice`)
+
+	for name, tc := range map[string]struct {
+		p      *common.Payload
+		sealed []string
+		passed []string
+	}{
+		"unlisted position":      {plainPayload(`"alice"`), []string{"id-a/unlisted_position"}, nil},
+		"unlisted type":          {protoJSON(t, &common.WorkflowType{Name: "alice"}), []string{"id-a/unlisted_type"}, nil},
+		"wrapped plain":          {wrappedPlain(t), []string{"id-a/unlisted_position"}, []string{"id-a"}},
+		"wrapped unlisted type":  {protoJSON(t, &common.Payloads{Payloads: []*common.Payload{protoJSON(t, &common.WorkflowType{Name: "alice"})}}), []string{"id-a/unlisted_type"}, []string{"id-a"}},
+		"undecodable wrapper":    {garbage, []string{"id-a/unlisted_type"}, nil},
+		"unknown fields wrapper": {unknownFieldsWrapper(t), []string{"id-a/unlisted_type"}, nil},
+		"too deep wrapper":       {deepWrapper(t), []string{"id-a/unlisted_type"}, []string{"id-a"}},
+		"undecodable listed":     {staleWatchRequest(t), []string{"id-a/undecodable"}, nil},
+		"wrapped undecodable":    {protoJSON(t, &common.Payloads{Payloads: []*common.Payload{staleWatchRequest(t)}}), []string{"id-a/undecodable"}, []string{"id-a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			obs := &recordingRunObserver{}
+			cfg := reverseConfig(realVault(t, crypto.BindingPermissive))
+			cfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+			cfg.RunObserver = obs
+			streamTask(t, requireAdminEncryptor(t, cfg), eventsTask(t, "run-a", signaledEvent(1, tc.p)))
+
+			require.Equal(t, tc.sealed, obs.sealed)
+			require.Equal(t, tc.passed, obs.passed)
+		})
+	}
+}
+
+func TestAdminEncryptorSealsPlainDataWrappedOnSystemRuns(t *testing.T) {
+	task := sealSystemTask(t, realVault(t, crypto.BindingPermissive),
+		eventsTask(t, "run-a", signaledEvent(1, wrappedPlain(t))))
+	require.NotContains(t, string(task.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+
+	in := eventsOf(t, task)[0].GetWorkflowExecutionSignaledEventAttributes().GetInput()
+	require.Equal(t, 0, sealedCount(in), "the outer wrapper stays readable")
+
+	pc := converter.NewProtoJSONPayloadConverter()
+	outer := &common.Payloads{}
+	require.NoError(t, pc.FromPayload(in.GetPayloads()[0], outer))
+	require.Len(t, outer.GetPayloads(), 1)
+	require.False(t, isSealed(outer.GetPayloads()[0]), "the inner wrapper stays readable")
+
+	inner := &common.Payloads{}
+	require.NoError(t, pc.FromPayload(outer.GetPayloads()[0], inner))
+	require.Equal(t, 1, sealedCount(inner), "the plain payload inside is sealed")
+}
+
+func TestAdminEncryptorKeepsMarkersAndActivityResultsReadable(t *testing.T) {
+	events := []*history.HistoryEvent{
+		markerEvent(1, plainPayload(`"side effect"`)),
+		activityCompletedEvent(2, plainPayload(`{"PageToken":"x"}`)),
+	}
+	task := sealSystemTask(t, realVault(t, crypto.BindingPermissive), eventsTask(t, "run-a", events...))
+
+	got := eventsOf(t, task)
+	require.Len(t, got, len(events))
+	for i := range events {
+		require.True(t, proto.Equal(events[i], got[i]), "event %d: got %v", i, got[i])
+	}
+}
+
+// allowListEvents is one of each kind of event the allow list tests seal.
+func allowListEvents(t *testing.T) []*history.HistoryEvent {
+	t.Helper()
+
+	return []*history.HistoryEvent{
+		signaledEvent(1, plainPayload(`{"email":"alice@example.com"}`)),
+		terminatedEvent(2, plainPayload(`"terminated by alice"`)),
+		startedEvent(3, plainPayload(`{"Reason":"alice"}`)),
+		signaledEvent(4, protoJSON(t, &common.WorkflowType{Name: "alice"})),
+		signaledEvent(5, undecodableSystemInput().GetPayloads()[0]),
+		signaledEvent(6, wrappedPlain(t)),
+		markerEvent(7, plainPayload(`"side effect"`)),
+		activityCompletedEvent(8, plainPayload(`{"PageToken":"x"}`)),
+		startedEvent(9, scheduleInput(t).GetPayloads()...),
+		signaledEvent(10, protoJSON(t, &common.Payloads{Payloads: undecodableSystemInput().GetPayloads()})),
+	}
+}
+
+// Opening is the exact inverse of sealing, for what was sealed whole, what
+// was sealed inside a wrapper, and what stayed readable.
+func TestAdminEncryptorSystemRunAllowListRoundTrips(t *testing.T) {
+	v := realVault(t, crypto.BindingPermissive)
+	want := allowListEvents(t)
+	onWire := sealSystemTask(t, v, eventsTask(t, "run-a", want...))
+	require.NotContains(t, string(onWire.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+
+	cfg := adminConfig(v)
+	cfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+	got := eventsOf(t, streamTask(t, requireAdminEncryptor(t, cfg), onWire))
+
+	require.Len(t, got, len(want))
+	for i := range want {
+		require.True(t, proto.Equal(want[i], got[i]), "event %d: want %v, got %v", i, want[i], got[i])
+	}
+}
+
+// Payloads are visited up to ConcurrencyLimit at a time, so the position of
+// each is told from its own visit's context: a marker's details entries,
+// visited at once, are each readable, and its header is not.
+func TestAdminEncryptorSystemRunAllowListConcurrent(t *testing.T) {
+	marker := markerEvent(1, plainPayload(`"data"`))
+	attrs := marker.GetMarkerRecordedEventAttributes()
+	for _, k := range []string{"version", "change-id", "result"} {
+		attrs.Details[k] = &common.Payloads{Payloads: []*common.Payload{plainPayload(`"` + k + `"`)}}
+	}
+	attrs.Header = &common.Header{Fields: map[string]*common.Payload{"h": plainPayload(`"header"`)}}
+	events := &history.History{Events: []*history.HistoryEvent{
+		marker,
+		signaledEvent(2, plainPayload(`"signal"`), protoJSON(t, &common.WorkflowType{Name: "type"})),
+		activityCompletedEvent(3, plainPayload(`"result of activity"`)),
+	}}
+
+	// got is each payload's reason, empty for a readable one.
+	var (
+		mu  sync.Mutex
+		got = map[string]string{}
+	)
+	require.NoError(t, proxy.VisitPayloads(t.Context(), events, proxy.VisitPayloadsOptions{
+		ConcurrencyLimit: 4,
+		Visitor: func(vctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
+			for _, p := range ps {
+				readable, reason := systemReadable(vctx, p)
+				if readable != (reason == "") {
+					return nil, fmt.Errorf("readable %t with reason %q", readable, reason)
+				}
+				mu.Lock()
+				got[string(p.GetData())] = reason
+				mu.Unlock()
+			}
+			return ps, nil
+		},
+	}))
+
+	require.Equal(t, map[string]string{
+		`"data"`:               "",
+		`"version"`:            "",
+		`"change-id"`:          "",
+		`"result"`:             "",
+		`"header"`:             unlistedPosition,
+		`"signal"`:             unlistedPosition,
+		`{"name":"type"}`:      unlistedType,
+		`"result of activity"`: "",
+	}, got)
+}
+
+// unknownFieldsWrapper is a binary/protobuf Payloads holding a json/plain
+// payload, with a field this proxy's protos do not know.
+func unknownFieldsWrapper(t *testing.T) *common.Payload {
+	t.Helper()
+
+	data, err := proto.Marshal(&common.Payloads{Payloads: []*common.Payload{plainPayload(`{"email":"alice@example.com"}`)}})
+	require.NoError(t, err)
+
+	p := typedPayload(converter.MetadataEncodingProto, payloadsName)
+	p.Data = append(data, unknownField()...)
+	return p
+}
+
+// staleWatchRequest is the input of a scheduler's WatchWorkflow activity as
+// server v1.19 wrote it, with fields 1 and 2 (a namespace and its ID) that
+// the server's protos have since removed.
+func staleWatchRequest(t *testing.T) *common.Payload {
+	t.Helper()
+
+	p, err := converter.NewProtoPayloadConverter().ToPayload(&schedulespb.WatchWorkflowRequest{
+		Execution: &common.WorkflowExecution{WorkflowId: "wf"}, FirstExecutionRunId: "run", LongPoll: true,
+	})
+	require.NoError(t, err)
+
+	var stale []byte
+	stale = protowire.AppendTag(stale, 1, protowire.BytesType)
+	stale = protowire.AppendString(stale, "default")
+	stale = protowire.AppendTag(stale, 2, protowire.BytesType)
+	stale = protowire.AppendString(stale, "namespace-id")
+	p.Data = append(stale, p.GetData()...)
+
+	return p
+}
+
+// activityScheduledEvent is an activity scheduled event whose input is ps.
+func activityScheduledEvent(id int64, ps ...*common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   id,
+		EventType: enums.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+		Attributes: &history.HistoryEvent_ActivityTaskScheduledEventAttributes{
+			ActivityTaskScheduledEventAttributes: &history.ActivityTaskScheduledEventAttributes{
+				ActivityId:   "1",
+				ActivityType: &common.ActivityType{Name: "WatchWorkflow"},
+				Input:        &common.Payloads{Payloads: ps},
+			},
+		},
+	}
+}
+
+// A listed type the proxy cannot decode, such as a WatchWorkflowRequest an
+// older server wrote with fields since removed, is sealed whole on a system
+// run rather than failing the message, counted as undecodable, and opening
+// gives back the bytes that were sealed.
+func TestAdminEncryptorSealsUndecodableListedTypeWhole(t *testing.T) {
+	v := realVault(t, crypto.BindingPermissive)
+	want := activityScheduledEvent(1, staleWatchRequest(t))
+
+	obs := &recordingRunObserver{}
+	cfg := reverseConfig(v)
+	cfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+	cfg.RunObserver = obs
+	onWire := streamTask(t, requireAdminEncryptor(t, cfg), eventsTask(t, "run-a", want))
+
+	in := eventsOf(t, onWire)[0].GetActivityTaskScheduledEventAttributes().GetInput()
+	require.Equal(t, 1, sealedCount(in))
+	require.Equal(t, []string{"id-a/undecodable"}, obs.sealed)
+	require.Empty(t, obs.passed)
+
+	openCfg := adminConfig(v)
+	openCfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+	got := eventsOf(t, streamTask(t, requireAdminEncryptor(t, openCfg), onWire))
+	require.Len(t, got, 1)
+	require.Equal(t, want.GetActivityTaskScheduledEventAttributes().GetInput().GetPayloads()[0].GetData(),
+		got[0].GetActivityTaskScheduledEventAttributes().GetInput().GetPayloads()[0].GetData())
+	require.True(t, proto.Equal(want, got[0]), "want %v, got %v", want, got[0])
+}
+
+// deepWrapper is a json/plain payload wrapped in a json/protobuf Payloads
+// two more times than maxWrapperDepth allows looking through.
+func deepWrapper(t *testing.T) *common.Payload {
+	t.Helper()
+
+	p := plainPayload(`{"email":"alice@example.com"}`)
+	for range maxWrapperDepth + 2 {
+		p = protoJSON(t, &common.Payloads{Payloads: []*common.Payload{p}})
+	}
+	return p
+}
+
+// A wrapper is not a listed type, so one the proxy cannot see through on a
+// system run is sealed whole rather than failing the message: anyone who can
+// signal the run could otherwise stall replication. Opening restores it.
+func TestAdminEncryptorSealsBadWrappersOnSystemRuns(t *testing.T) {
+	// Claims to be a json/protobuf Payloads but does not decode.
+	garbage := typedPayload(converter.MetadataEncodingProtoJSON, payloadsName)
+	garbage.Data = []byte(`not json, alice`)
+
+	for name, tc := range map[string]struct {
+		p *common.Payload
+		// readable is how many wrappers stay readable around the sealed one.
+		readable int
+	}{
+		"undecodable":    {garbage, 0},
+		"unknown fields": {unknownFieldsWrapper(t), 0},
+		"too deep":       {deepWrapper(t), maxWrapperDepth},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := realVault(t, crypto.BindingPermissive)
+			want := signaledEvent(1, tc.p)
+			onWire := sealSystemTask(t, v, eventsTask(t, "run-a", want))
+			require.NotContains(t, string(onWire.GetHistoryTaskAttributes().GetEvents().GetData()), "alice")
+
+			p := eventsOf(t, onWire)[0].GetWorkflowExecutionSignaledEventAttributes().GetInput().GetPayloads()[0]
+			for i := range tc.readable {
+				require.False(t, isSealed(p), "wrapper %d stays readable", i)
+				inner := &common.Payloads{}
+				require.NoError(t, converter.NewProtoJSONPayloadConverter().FromPayload(p, inner))
+				require.Len(t, inner.GetPayloads(), 1)
+				p = inner.GetPayloads()[0]
+			}
+			require.True(t, isSealed(p), "the wrapper past %d readable ones is sealed whole", tc.readable)
+
+			cfg := adminConfig(v)
+			cfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+			got := eventsOf(t, streamTask(t, requireAdminEncryptor(t, cfg), onWire))
+			require.Len(t, got, 1)
+			require.True(t, proto.Equal(want, got[0]), "want %v, got %v", want, got[0])
+		})
+	}
 }

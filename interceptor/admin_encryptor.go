@@ -106,13 +106,16 @@ type (
 	}
 
 	// RunObserver hears about run classification. SystemPassed is a system run's
-	// payload left unsealed, RunNotFound a run the local cluster does not know
-	// (treated as not a system run), ClassifyFailed a run that could not be
+	// payload left unsealed, SystemSealed one sealed whole because the proxy
+	// does not list it as readable or cannot decode it, for reason,
+	// RunNotFound a run the local cluster does not know (treated as not a
+	// system run), ClassifyFailed a run that could not be
 	// classified, and NestedOpenSkipped a system run's payload passed on
 	// unopened because the proxy could not see inside it, for reason. ns is
 	// the run's namespace ID.
 	RunObserver interface {
 		SystemPassed(ns string)
+		SystemSealed(ns, reason string)
 		RunNotFound(ns string)
 		ClassifyFailed(ns string, err error)
 		NestedOpenSkipped(ns, reason string, err error)
@@ -220,7 +223,10 @@ type systemPayload func(vctx *proxy.VisitPayloadsContext, inner AdminVisitOption
 // instead of the plain visitor. Payloads with no run on the context, and those
 // of customer runs, get the plain visitor, and so do a system run's memo
 // values under keys the server does not own on that run and the encoded
-// attributes of its failures. With no runs, opts comes back as it is.
+// attributes of its failures. When sealing, so does every other payload of a
+// system run that systemReadable does not keep readable, which is sealed
+// whole. Opening hands the rest to system as they are, since system opens
+// whatever was sealed whole. With no runs, opts comes back as it is.
 //
 // failures, nil when this direction does no failure work, and failuresAfter
 // are the direction's failure visit, which the customer failures nested in a
@@ -261,10 +267,21 @@ func systemRuns(opts *proxy.VisitPayloadsOptions, failures *proxy.VisitFailuresO
 
 		out := make([]*common.Payload, len(ps))
 		for i, p := range ps {
-			if customerMemo(vctx, p) || failureText(vctx, p) {
+			switch {
+			case customerMemo(vctx, p) || failureText(vctx, p):
 				out[i], err = visitOne(opts, vctx, p)
-			} else {
+			case !sealing:
 				out[i], err = system(vctx, inner, p)
+			default:
+				if readable, reason := systemReadable(vctx, p); readable {
+					out[i], err = system(vctx, inner, p)
+				} else {
+					if obs != nil {
+						run, _ := runFrom(vctx)
+						obs.SystemSealed(run.NamespaceID, reason)
+					}
+					out[i], err = visitOne(opts, vctx, p)
+				}
 			}
 			if err != nil {
 				return nil, err
@@ -372,20 +389,28 @@ func visitOne(opts *proxy.VisitPayloadsOptions, vctx *proxy.VisitPayloadsContext
 
 // sealSystem leaves a system run's payload readable and seals the payloads
 // nested inside it, reporting each one passed to obs. A payload sealed already
-// is left alone, as the plain visitor would.
+// is left alone, as the plain visitor would. A payload wrapper is kept
+// readable, and each payload it holds that is not readable where the wrapper
+// sits is sealed whole inside it.
 func sealSystem(sealed func(*common.Payload) bool, obs RunObserver) systemPayload {
 	return func(vctx *proxy.VisitPayloadsContext, inner AdminVisitOptions, p *common.Payload) (*common.Payload, error) {
 		if sealed(p) {
 			return p, nil
 		}
 
-		out, err := visitNested(vctx, p, leaveServerRead(inner))
+		run, _ := runFrom(vctx)
+		if obs != nil {
+			inner.sealedWhole = func(_ *common.Payload, reason string) { obs.SystemSealed(run.NamespaceID, reason) }
+		}
+
+		out, err := visitNested(vctx, p, leaveServerRead(inner), readableAt(vctx))
 		if err != nil {
 			return nil, err
 		}
 
-		if obs != nil {
-			run, _ := runFrom(vctx)
+		// A malformed wrapper or an undecodable listed type is sealed whole,
+		// which is no payload passed.
+		if obs != nil && !sealed(out) {
 			obs.SystemPassed(run.NamespaceID)
 		}
 
@@ -446,7 +471,7 @@ func openSystem(obs RunObserver) systemPayload {
 			p = opened[0]
 		}
 
-		out, err := visitNested(vctx, p, inner)
+		out, err := visitNested(vctx, p, inner, nil)
 		var skipped *nestedDecodeError
 		if errors.As(err, &skipped) {
 			if obs != nil {

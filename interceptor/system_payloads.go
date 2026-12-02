@@ -34,23 +34,57 @@ const (
 // as a nested payload in turn rather than handed to the visitor, to at most
 // maxWrapperDepth wrappers deep.
 //
+// wrapped, when set, says which payloads held by a wrapper stay readable, as
+// sealing needs: one it rejects is handed whole to the visitor instead of
+// being looked into, and so is a wrapper, p included, that does not decode
+// cleanly or sits maxWrapperDepth wrappers deep. Nil, as opening needs, hands the visitor whole any that
+// is sealed, so one sealed whole inside a wrapper is opened, and looks into
+// the rest. One sealed whole holds nothing sealed apart, so what it opens to
+// is not looked into: it may well be a type this proxy cannot read.
+//
 // It returns a new payload with p's metadata and encoding and the visited
 // message re-encoded as its data, or p itself when the visitor was never
 // called. Payloads not encoded as proto are returned as they are. A proto
-// payload whose message type is missing or unknown is an error, since its
-// contents cannot be checked, and so is one whose message can hold payloads
-// that no visitor reaches. A message that cannot hold any is returned as it
-// is.
-func visitNested(ctx context.Context, p *common.Payload, opts AdminVisitOptions) (*common.Payload, error) {
+// payload whose message type is missing or unknown is a nestedDecodeError,
+// since its contents cannot be checked, and so is one that does not decode
+// cleanly or whose message can hold payloads that no visitor reaches. When
+// sealing, such a payload is handed whole to the visitor instead, so it
+// crosses sealed rather than failing the message. A message that cannot hold
+// any is returned as it is.
+func visitNested(ctx context.Context, p *common.Payload, opts AdminVisitOptions, wrapped func(*common.Payload) bool) (*common.Payload, error) {
 	if opts.PayloadOptions == nil || opts.PayloadOptions.Visitor == nil {
 		return nil, errors.New("visiting nested payloads requires a payload visitor")
 	}
 
-	return visitNestedAt(ctx, p, opts, 0)
+	return visitNestedAt(ctx, p, opts, wrapped, 0)
 }
 
 // visitNestedAt is visitNested for p found inside depth payload wrappers.
-func visitNestedAt(ctx context.Context, p *common.Payload, opts AdminVisitOptions, depth int) (*common.Payload, error) {
+//
+// When sealing, a payload of a listed type this proxy cannot see into is
+// sealed whole: a WatchWorkflowRequest an older server wrote with fields
+// since removed, for one, would otherwise stall replication of the run for
+// good. Sealed whole it hides whatever it holds, and the peer opens it back
+// to the bytes that were sealed. A wrapper handles its own, below.
+func visitNestedAt(ctx context.Context, p *common.Payload, opts AdminVisitOptions, wrapped func(*common.Payload) bool, depth int) (*common.Payload, error) {
+	out, err := visitNestedMessage(ctx, p, opts, wrapped, depth)
+	var decodeErr *nestedDecodeError
+	if wrapped != nil && !isWrapperPayload(p) && errors.As(err, &decodeErr) {
+		return visitWhole(ctx, opts, p, undecodable)
+	}
+
+	return out, err
+}
+
+// isWrapperPayload reports whether p claims to be a Payload or Payloads.
+func isWrapperPayload(p *common.Payload) bool {
+	name := protoreflect.FullName(p.GetMetadata()[converter.MetadataMessageType])
+	return name == payloadName || name == payloadsName
+}
+
+// visitNestedMessage is visitNestedAt before an undecodable payload is sealed
+// whole.
+func visitNestedMessage(ctx context.Context, p *common.Payload, opts AdminVisitOptions, wrapped func(*common.Payload) bool, depth int) (*common.Payload, error) {
 	var (
 		unmarshal func([]byte, proto.Message) error
 		marshal   func(proto.Message) ([]byte, error)
@@ -73,25 +107,39 @@ func visitNestedAt(ctx context.Context, p *common.Payload, opts AdminVisitOption
 		return nil, decodeErr("unknown_message_type", fmt.Errorf("nested payload message type %s: %w", name, err))
 	}
 
+	// When sealing, a wrapper this proxy cannot see through is sealed whole: it
+	// is no listed type, so it is no error either, which would let anyone who
+	// can signal a system run stall replication with one.
+	isWrapper := name == payloadName || name == payloadsName
+	if isWrapper && wrapped != nil && depth >= maxWrapperDepth {
+		return visitWhole(ctx, opts, p, unlistedReason(p))
+	}
+
 	msg := mt.New().Interface()
 	if err := unmarshal(p.GetData(), msg); err != nil {
+		if isWrapper && wrapped != nil {
+			return visitWhole(ctx, opts, p, unlistedReason(p))
+		}
 		return nil, decodeErr("decode_failed", fmt.Errorf("decode nested payload %s: %w", name, err))
 	}
 	// protojson already refuses fields it does not know. The binary decoder
 	// keeps them as raw bytes, where a payload would cross unvisited.
 	if hasUnknownFields(msg.ProtoReflect()) {
+		if isWrapper && wrapped != nil {
+			return visitWhole(ctx, opts, p, unlistedReason(p))
+		}
 		return nil, decodeErr("unknown_fields", fmt.Errorf("nested payload %s has fields this proxy's protos do not know; the proxy's server protos must be at least as new as the servers on both sides", name))
 	}
 
-	if name == payloadName || name == payloadsName {
-		wrapped, err := visitWrapper(ctx, msg, opts, depth)
+	if isWrapper {
+		changed, err := visitWrapper(ctx, msg, opts, wrapped, depth)
 		if err != nil {
 			return nil, err
 		}
-		if wrapped == nil {
+		if changed == nil {
 			return p, nil
 		}
-		return reencode(p, wrapped, marshal)
+		return reencode(p, changed, marshal)
 	}
 
 	var visited atomic.Bool
@@ -127,17 +175,27 @@ const maxWrapperDepth = 8
 // visitWrapper visits what msg, a Payload or Payloads found at depth, wraps.
 // The SDK wraps values such as a MutableSideEffect result this way, so the
 // wrapper says nothing about whose data is inside: each wrapped payload is
-// visited as a nested payload of its own, never handed straight to the
-// visitor. It returns the message to re-encode, or nil when nothing inside
-// changed.
-func visitWrapper(ctx context.Context, msg proto.Message, opts AdminVisitOptions, depth int) (proto.Message, error) {
+// visited as a nested payload of its own. Only one wrapped rejects is handed
+// straight to the visitor, whole, and with wrapped nil, one that is sealed.
+// It returns the message to re-encode, or nil
+// when nothing inside changed.
+func visitWrapper(ctx context.Context, msg proto.Message, opts AdminVisitOptions, wrapped func(*common.Payload) bool, depth int) (proto.Message, error) {
 	if depth >= maxWrapperDepth {
 		return nil, decodeErr("wrapper", fmt.Errorf("nested payload wrappers nested too deep: more than %d", maxWrapperDepth))
 	}
 
 	changed := false
 	visit := func(in *common.Payload) (*common.Payload, error) {
-		out, err := visitNestedAt(ctx, in, opts, depth+1)
+		var (
+			out *common.Payload
+			err error
+		)
+		switch {
+		case wrapped != nil && !wrapped(in), wrapped == nil && isSealed(in):
+			out, err = visitWhole(ctx, opts, in, unlistedReason(in))
+		default:
+			out, err = visitNestedAt(ctx, in, opts, wrapped, depth+1)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -169,9 +227,20 @@ func visitWrapper(ctx context.Context, msg proto.Message, opts AdminVisitOptions
 	}
 }
 
+// visitWhole hands p alone to the visitor, to be sealed or opened whole, and
+// tells opts.sealedWhole, if set, why. A wrapper is no parent the visitor
+// knows, so none is given.
+func visitWhole(ctx context.Context, opts AdminVisitOptions, p *common.Payload, reason string) (*common.Payload, error) {
+	if opts.sealedWhole != nil {
+		opts.sealedWhole(p, reason)
+	}
+
+	return visitOne(opts.PayloadOptions, &proxy.VisitPayloadsContext{Context: ctx, SinglePayloadRequired: true}, p)
+}
+
 // nestedDecodeError is a nested payload visitNested could not see into: its
 // message type is missing or unknown, it does not decode cleanly, or no
-// visitor covers it. Sealing fails on one, since it could hide a customer
+// visitor covers it. Sealing seals one whole, since it could hide a customer
 // payload. Opening has nothing to keep secret and passes the payload on.
 type nestedDecodeError struct {
 	// reason is a short label for metrics.
