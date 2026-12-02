@@ -1,24 +1,20 @@
 // Package syswf says how the payloads of the workflows the server owns are
 // sealed. Each known type has a policy in its own wf_*.go file, and For picks
-// the one that claims an execution.
+// the one that claims an execution by its workflow ID.
 //
-// It fails closed. An execution that looks like the server's own, by its
-// workflow ID or by the type it started as, but that no policy claims is an
-// error, so nothing is sent for it. An ordinary execution has no policy and is
-// sealed whole by the caller.
+// It fails closed. A workflow ID in the server's own ID space that no policy
+// claims is an error, so nothing is sent for it. An ordinary execution has no
+// policy and is sealed whole by the caller.
 package syswf
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"go.temporal.io/api/common/v1"
-	"go.temporal.io/server/common/primitives"
 )
 
-// systemPrefix starts the workflow IDs, and the workflow types, of everything
-// the server owns.
+// systemPrefix starts the workflow ID of everything the server owns.
 const systemPrefix = "temporal-sys-"
 
 type (
@@ -46,20 +42,7 @@ type (
 	ExecutionInfo struct {
 		NamespaceID string
 		WorkflowID  string
-		RunID       string
-		// Start is how the run started, when its first event has been seen.
-		Start *Start
 	}
-
-	// Start is what identifies a run, read from its first history event.
-	Start struct {
-		WorkflowType string
-		TaskQueue    string
-		Division     string
-	}
-
-	// kind is a workflow type and the namespace division its runs carry.
-	kind struct{ workflowType, division string }
 )
 
 // policies is every known type. Adding a type means adding a wf_*.go file and a
@@ -68,12 +51,11 @@ var policies = []Policy{
 	systemNamespace{},
 	scheduler{},
 	workerDeployment{},
-	batch{},
 }
 
 // For returns the policy for the execution described by info, or nil for an
-// ordinary execution. An execution that looks like the server's own and that no
-// policy claims is an error.
+// ordinary execution. A workflow ID in the server's own ID space that no policy
+// claims is an error.
 func For(info ExecutionInfo) (Policy, error) {
 	for _, p := range policies {
 		if p.Match(info) {
@@ -85,27 +67,7 @@ func For(info ExecutionInfo) (Policy, error) {
 		return nil, fmt.Errorf("no encryption policy for system workflow %q", info.WorkflowID)
 	}
 
-	if info.Start != nil && strings.HasPrefix(info.Start.WorkflowType, systemPrefix) {
-		return nil, fmt.Errorf("no encryption policy for system workflow type %q", info.Start.WorkflowType)
-	}
-
 	return nil, nil
-}
-
-// matchesRun reports whether info is a run of one of kinds, by its workflow ID
-// when idPrefix is set and by how it started when that is known. The server's
-// own workflows are on the per-namespace worker task queue.
-func matchesRun(info ExecutionInfo, idPrefix string, kinds ...kind) bool {
-	if idPrefix != "" && !strings.HasPrefix(info.WorkflowID, idPrefix) {
-		return false
-	}
-
-	if info.Start == nil {
-		return idPrefix != ""
-	}
-
-	return info.Start.TaskQueue == primitives.PerNSWorkerTaskQueue &&
-		slices.Contains(kinds, kind{info.Start.WorkflowType, info.Start.Division})
 }
 
 // leaveAsIs is the Payload of a policy that seals nothing. Opening still opens,

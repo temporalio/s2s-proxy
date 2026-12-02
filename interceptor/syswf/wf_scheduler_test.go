@@ -7,15 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
-	"go.temporal.io/api/enums/v1"
-	"go.temporal.io/api/history/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
-	"go.temporal.io/api/taskqueue/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	schedspb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/common/payload"
-	"go.temporal.io/server/common/primitives"
-	"go.temporal.io/server/common/searchattribute/sadefs"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -98,33 +93,4 @@ func TestSchedulerLeavesPlainPayloads(t *testing.T) {
 	p := payload.EncodeString("nominal")
 	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
 	require.Equal(t, payload.EncodeString("nominal").GetData(), p.GetData())
-}
-
-func TestRunsRemembersStart(t *testing.T) {
-	runs := NewRuns()
-	info := ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-scheduler:s", RunID: "run"}
-
-	event := &history.HistoryEvent{
-		EventId:   1,
-		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
-		Attributes: &history.HistoryEvent_WorkflowExecutionStartedEventAttributes{WorkflowExecutionStartedEventAttributes: &history.WorkflowExecutionStartedEventAttributes{
-			WorkflowType: &common.WorkflowType{Name: "temporal-sys-scheduler-workflow"},
-			TaskQueue:    &taskqueue.TaskQueue{},
-			SearchAttributes: &common.SearchAttributes{IndexedFields: map[string]*common.Payload{
-				sadefs.TemporalNamespaceDivision: payload.EncodeString("TemporalScheduler"),
-			}},
-		}},
-	}
-	event.GetWorkflowExecutionStartedEventAttributes().TaskQueue.Name = primitives.PerNSWorkerTaskQueue
-
-	require.Nil(t, runs.Fill(info).Start)
-	runs.Record(info, event)
-	require.Equal(t, &Start{WorkflowType: "temporal-sys-scheduler-workflow", TaskQueue: primitives.PerNSWorkerTaskQueue, Division: "TemporalScheduler"}, runs.Fill(info).Start)
-
-	other := info
-	other.RunID = "other"
-	require.Nil(t, runs.Fill(other).Start, "another run of the workflow is not the one remembered")
-
-	runs.Record(ExecutionInfo{NamespaceID: "ns", WorkflowID: "wf"}, event)
-	require.Nil(t, runs.Fill(ExecutionInfo{NamespaceID: "ns", WorkflowID: "wf"}).Start, "a run with no ID is not remembered")
 }

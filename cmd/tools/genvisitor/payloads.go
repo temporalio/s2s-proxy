@@ -360,16 +360,14 @@ func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDesc
 		getter = "GetNamespaceId()"
 	}
 
-	// A new namespace scope drops the outer execution, so a message that does
+	// A new namespace scope drops the outer workflow ID, so a message that does
 	// not name its own never inherits one.
-	field := func(name string) string {
-		if f := md.Fields().ByName(protoreflect.Name(name)); f != nil && f.Kind() == protoreflect.StringKind && !f.IsList() {
-			return v + ".Get" + camelToPascalCase(f.JSONName()) + "()"
-		}
-		return `""`
+	workflowID := `""`
+	if f := md.Fields().ByName("workflow_id"); f != nil && f.Kind() == protoreflect.StringKind && !f.IsList() {
+		workflowID = v + ".GetWorkflowId()"
 	}
 
-	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)\nctx = withExecution(ctx, %s, %s)", v, getter, field("workflow_id"), field("run_id"))
+	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)\nctx = withWorkflowID(ctx, %s)", v, getter, workflowID)
 }
 
 func (c *payloadClassifier) matchField(vt VisitType, table map[protoreflect.FullName]bool) bool {

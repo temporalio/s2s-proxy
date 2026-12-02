@@ -99,8 +99,6 @@ type (
 		// failureDetails visits the failures in a gRPC error's details. Nil when
 		// failures is.
 		failureDetails grpc.UnaryClientInterceptor
-		// runs is shared with the other direction.
-		runs *syswf.Runs
 	}
 )
 
@@ -118,16 +116,13 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		return nil, errors.New("proxy: failure encoding requires encryption")
 	}
 
-	// Both directions share what they learn of how runs started.
-	runs := syswf.NewRuns()
-
 	var seal, open *adminVisit
 	if cfg.Vault != nil {
 		bind := namespaceBinder(cfg.Namespaces, cfg.Label, cfg.StrictNamespaces, cfg.NamespaceObserver)
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
 		var err error
-		if open, err = newAdminVisit(systemPayloads(visitPayloads(enc, codec.Chain.Decode), true, runs), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		if open, err = newAdminVisit(systemPayloads(visitPayloads(enc, codec.Chain.Decode), true), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -138,15 +133,9 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 			}
 
 			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(systemPayloads(visitPayloads(enc, sealFn), false, runs), systemFailures(encode, runs), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			if seal, err = newAdminVisit(systemPayloads(visitPayloads(enc, sealFn), false), systemFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
-		}
-	}
-
-	for _, v := range []*adminVisit{seal, open} {
-		if v != nil {
-			v.runs = runs
 		}
 	}
 
@@ -380,7 +369,6 @@ func (v *adminVisit) visit(ctx context.Context, m any) error {
 		FailureOptions: v.failures,
 		FailuresAfter:  v.failuresAfter,
 		Opaque:         v.opaque,
-		Runs:           v.runs,
 	})
 }
 
@@ -472,14 +460,14 @@ func namespaceBinder(names NamespaceResolver, label func(string) string, strict 
 // systemPayloads returns a copy of opts that leaves the payloads of system
 // executions to their policy. See [syswf.For]. The policy seals what it means
 // to seal, through opts as they were.
-func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, runs *syswf.Runs) *proxy.VisitPayloadsOptions {
+func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool) *proxy.VisitPayloadsOptions {
 	if opts == nil {
 		return nil
 	}
 
 	wrapped, visitor := *opts, opts.Visitor
 	wrapped.Visitor = func(ctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
-		policy, err := syswf.For(executionInfo(ctx, runs))
+		policy, err := syswf.For(executionInfo(ctx))
 		if err != nil {
 			return nil, markVisitError(err)
 		}
@@ -508,14 +496,14 @@ func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, runs *syswf.Run
 
 // systemFailures returns a copy of opts that leaves the failures of system
 // executions as they are when sealing. Opening still restores them.
-func systemFailures(opts *proxy.VisitFailuresOptions, runs *syswf.Runs) *proxy.VisitFailuresOptions {
+func systemFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
 	if opts == nil {
 		return nil
 	}
 
 	wrapped, visitor := *opts, opts.Visitor
 	wrapped.Visitor = func(ctx *proxy.VisitFailuresContext, f *failure.Failure) error {
-		policy, err := syswf.For(executionInfo(ctx, runs))
+		policy, err := syswf.For(executionInfo(ctx))
 		if err != nil {
 			return markVisitError(err)
 		}

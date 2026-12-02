@@ -2,6 +2,7 @@ package syswf
 
 import (
 	"fmt"
+	"strings"
 
 	"go.temporal.io/api/common/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
@@ -29,9 +30,7 @@ type scheduler struct{}
 func (scheduler) Name() string { return "scheduler" }
 
 func (scheduler) Match(info ExecutionInfo) bool {
-	return matchesRun(info, primitives.ScheduleWorkflowIDPrefix,
-		kind{"temporal-sys-scheduler-workflow", "TemporalScheduler"},
-		kind{"temporal-sys-dummy-workflow", "TemporalSchedulerSentinel"})
+	return strings.HasPrefix(info.WorkflowID, primitives.ScheduleWorkflowIDPrefix)
 }
 
 // schedulerMessage is a message type a scheduler payload may hold.

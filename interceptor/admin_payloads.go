@@ -37,8 +37,6 @@ type AdminVisitOptions struct {
 	// has to open the encoded attributes before restoring them, while sealing has
 	// to encode them before they are sealed.
 	FailuresAfter bool
-	// Runs remembers how system workflow runs started. Optional.
-	Runs *syswf.Runs
 }
 
 // VisitAdminPayloads calls opts.Payloads.Visitor for every payload in msg, an
@@ -78,25 +76,22 @@ func namespaceIDFrom(ctx context.Context) (string, bool) {
 	return id, ok
 }
 
-// executionKey is where the generated visitor leaves the workflow and run ID of
-// the part of an admin message being visited, alongside its namespace ID.
-type executionKey struct{}
+// workflowIDKey is where the generated visitor leaves the workflow ID of the
+// part of an admin message being visited, alongside its namespace ID.
+type workflowIDKey struct{}
 
-type execution struct{ workflowID, runID string }
-
-// withExecution returns ctx carrying the workflow and run ID the part of an
-// admin message about to be visited names, either of them "" when it names none.
-func withExecution(ctx context.Context, workflowID, runID string) context.Context {
-	return context.WithValue(ctx, executionKey{}, execution{workflowID, runID})
+// withWorkflowID returns ctx carrying id, the workflow ID the part of an admin
+// message about to be visited names, or "" when it names none.
+func withWorkflowID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, workflowIDKey{}, id)
 }
 
-// executionInfo is what ctx says about the execution being visited, with its
-// start filled in from runs when that is remembered.
-func executionInfo(ctx context.Context, runs *syswf.Runs) syswf.ExecutionInfo {
+// executionInfo is what ctx says about the execution being visited.
+func executionInfo(ctx context.Context) syswf.ExecutionInfo {
 	namespaceID, _ := namespaceIDFrom(ctx)
-	e, _ := ctx.Value(executionKey{}).(execution)
+	workflowID, _ := ctx.Value(workflowIDKey{}).(string)
 
-	return runs.Fill(syswf.ExecutionInfo{NamespaceID: namespaceID, WorkflowID: e.workflowID, RunID: e.runID})
+	return syswf.ExecutionInfo{NamespaceID: namespaceID, WorkflowID: workflowID}
 }
 
 // visitPayloadInPlace runs the payload visitor over p, a payload held directly by
@@ -187,12 +182,6 @@ func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.Da
 			return fmt.Errorf("failed to deserialize history events: %w", err)
 		}
 		events = repaired
-	}
-
-	for _, e := range events {
-		if e.GetEventId() == 1 {
-			opts.Runs.Record(executionInfo(ctx, nil), e)
-		}
 	}
 
 	if err := visitPublic(ctx, opts, &history.History{Events: events}); err != nil {
