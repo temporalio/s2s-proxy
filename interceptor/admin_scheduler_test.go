@@ -28,7 +28,9 @@ type schedulerHistory struct {
 	update  *schedulespb.FullUpdateRequest
 	watched *schedulespb.WatchWorkflowResponse
 	memo    map[string]*common.Payload
-	// sideEffect is a marker's JSON, the scheduler's alone.
+	// sideEffect is a MutableSideEffect marker's data, the scheduler's alone,
+	// which the SDK stores as a Payloads proto wrapped in a payload: the very
+	// message customer data comes in.
 	sideEffect *common.Payloads
 	// ownFailure is the failure of one of the scheduler's activities.
 	ownFailure *failure.Failure
@@ -51,7 +53,7 @@ func newSchedulerHistory(t *testing.T, args *schedulespb.StartScheduleArgs) sche
 			schedulerMemoInfoKey: {Metadata: map[string][]byte{codec.MetadataEncoding: []byte("binary/plain")}, Data: []byte("list info")},
 			"customer":           payloads("secret memo").Payloads[0],
 		},
-		sideEffect: payloads("side effect"),
+		sideEffect: &common.Payloads{Payloads: []*common.Payload{protoPayload(t, payloads("tweakables"))}},
 		ownFailure: appFailure("scheduler activity failed", "scheduler stack"),
 	}
 }
@@ -105,7 +107,7 @@ func (h schedulerHistory) events(t *testing.T) []*history.HistoryEvent {
 			EventType: enums.EVENT_TYPE_MARKER_RECORDED,
 			Attributes: &history.HistoryEvent_MarkerRecordedEventAttributes{
 				MarkerRecordedEventAttributes: &history.MarkerRecordedEventAttributes{
-					MarkerName: "SideEffect",
+					MarkerName: "MutableSideEffect",
 					Details:    map[string]*common.Payloads{"data": proto.Clone(h.sideEffect).(*common.Payloads)},
 				},
 			},
@@ -245,7 +247,8 @@ func TestAdminEncryptorSchedulerHistory(t *testing.T) {
 	})
 
 	t.Run("the scheduler's own data is left alone", func(t *testing.T) {
-		require.Equal(t, []string{"side effect"}, data(events[2].GetMarkerRecordedEventAttributes().GetDetails()["data"]))
+		require.True(t, proto.Equal(h.sideEffect, events[2].GetMarkerRecordedEventAttributes().GetDetails()["data"]),
+			"a side effect is left as it is, though it wraps the messages customer data comes in")
 		require.True(t, proto.Equal(h.ownFailure, events[4].GetActivityTaskFailedEventAttributes().GetFailure()))
 	})
 
@@ -363,9 +366,9 @@ func TestAdminEncryptorSchedulerUndecodablePayload(t *testing.T) {
 	bad := &common.Payload{
 		Metadata: map[string][]byte{
 			codec.MetadataEncoding: []byte(encodingProto),
-			metadataMessageType:    []byte("temporal.server.api.schedule.v1.NoSuchMessage"),
+			metadataMessageType:    []byte("temporal.server.api.schedule.v1.StartScheduleArgs"),
 		},
-		Data: []byte("secret"),
+		Data: []byte("\xff\xff secret"),
 	}
 	events := []*history.HistoryEvent{{
 		EventId:   1,
@@ -422,4 +425,63 @@ func TestAdminEncryptorSchedulerMemoVisitedConcurrently(t *testing.T) {
 			require.True(t, isSealed(p), key)
 		}
 	}
+}
+
+func TestAdminEncryptorSchedulerLeavesItsOwnProtosAlone(t *testing.T) {
+	// Proto payloads that are not schedulerCustomerDataTypes are the
+	// scheduler's alone, even when they hold public messages.
+	own := []*common.Payload{
+		protoPayload(t, payloads("tweakables")),
+		protoPayload(t, &schedulespb.StartWorkflowResponse{RunId: "run"}),
+		{
+			Metadata: map[string][]byte{
+				codec.MetadataEncoding: []byte(encodingProto),
+				metadataMessageType:    []byte("temporal.server.api.schedule.v1.NoSuchMessage"),
+			},
+			Data: []byte("unknown to this proxy"),
+		},
+	}
+	events := []*history.HistoryEvent{{
+		EventId:   1,
+		EventType: enums.EVENT_TYPE_MARKER_RECORDED,
+		Attributes: &history.HistoryEvent_MarkerRecordedEventAttributes{
+			MarkerRecordedEventAttributes: &history.MarkerRecordedEventAttributes{
+				MarkerName: "LocalActivity",
+				Details:    map[string]*common.Payloads{"result": {Payloads: own}},
+			},
+		},
+	}}
+
+	reply := dlqReply(historyTask(t, testScheduleWorkflowID, events))
+	require.NoError(t, sealReply(t, &fakeVault{}, reply))
+
+	got, err := serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.NoError(t, err)
+	require.True(t, proto.Equal(&common.Payloads{Payloads: own}, got[0].GetMarkerRecordedEventAttributes().GetDetails()["result"]))
+}
+
+func TestAdminEncryptorSchedulerLocalActivityResult(t *testing.T) {
+	// WatchWorkflow also runs as a local activity, whose result is a marker's.
+	watched := &schedulespb.WatchWorkflowResponse{
+		Status:        enums.WORKFLOW_EXECUTION_STATUS_COMPLETED,
+		ResultFailure: &schedulespb.WatchWorkflowResponse_Result{Result: payloads("secret watched result")},
+	}
+	events := []*history.HistoryEvent{{
+		EventId:   1,
+		EventType: enums.EVENT_TYPE_MARKER_RECORDED,
+		Attributes: &history.HistoryEvent_MarkerRecordedEventAttributes{
+			MarkerRecordedEventAttributes: &history.MarkerRecordedEventAttributes{
+				MarkerName: "LocalActivity",
+				Details:    map[string]*common.Payloads{"result": protoPayloads(t, watched)},
+			},
+		},
+	}}
+
+	reply := dlqReply(historyTask(t, testScheduleWorkflowID, events))
+	require.NoError(t, sealReply(t, &fakeVault{}, reply))
+
+	got, err := serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.NoError(t, err)
+	result := decodeAs(t, got[0].GetMarkerRecordedEventAttributes().GetDetails()["result"].GetPayloads()[0], &schedulespb.WatchWorkflowResponse{})
+	require.Equal(t, 1, sealedCount(result.GetResult()))
 }

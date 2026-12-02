@@ -43,13 +43,14 @@ func inSchedulerExecution(ctx context.Context) bool {
 // that handle V1 schedules. Everything else they visit as before.
 //
 // The scheduler's own payloads, such as its StartScheduleArgs input, its update
-// and patch signals, and its activity results, are never sealed, because the
-// scheduler worker on the peer has to decode them. The customer data nested
-// inside them is sealed: a schedule's action input, header, memo, and user
-// metadata, the last completion result and failure, and the result of a watched
-// workflow. Those payloads are server-encoded protos, so they are decoded by the
-// type their metadata names, their nested public messages visited with
-// payloads and failures, and reencoded. The schedule's memo is sealed except for
+// and patch signals, its activity results, and its side effects, are never
+// sealed, because the scheduler worker on the peer has to decode them. The
+// customer data nested inside the few that carry it, schedulerCustomerDataTypes,
+// is sealed: a schedule's action input, header, memo, and user metadata, the
+// last completion result and failure, and the result of a watched workflow.
+// Those payloads are server-encoded protos, so they are decoded by the type
+// their metadata names, their nested public messages visited with payloads and
+// failures, and reencoded. The schedule's memo is sealed except for
 // the entry the server reads. Failures of the scheduler itself are left alone.
 //
 // Opening, a scheduler payload is opened whole first, in case it was sealed
@@ -168,16 +169,35 @@ func withMemoEntries(ctx context.Context, memo *common.Memo) context.Context {
 	return context.WithValue(ctx, memoEntriesKey{}, entries)
 }
 
+// schedulerCustomerDataTypes are the scheduler's own payload types that carry
+// customer data, which visitSchedulerPayload looks inside. Every other payload
+// of a V1 schedule is the scheduler's alone and crosses as it is. That includes
+// protos holding public messages that are not the customer's: the SDK stores a
+// side effect's result as a Payloads proto, so the scheduler's tweakables and
+// caches are wrapped in exactly the messages customer data comes in.
+var schedulerCustomerDataTypes = map[protoreflect.FullName]bool{
+	// Workflow and continue-as-new input: the schedule's action, and the last
+	// completion result and failure.
+	"temporal.server.api.schedule.v1.StartScheduleArgs": true,
+	// The update signal: the new schedule's action.
+	"temporal.server.api.schedule.v1.FullUpdateRequest": true,
+	// Activity and local activity result: a watched workflow's result or failure.
+	"temporal.server.api.schedule.v1.WatchWorkflowResponse": true,
+}
+
 // visitSchedulerPayload visits the customer data nested in p, a payload of a V1
-// schedule's own, and returns p reencoded, or p itself when it holds no proto
-// to look inside, such as a side effect's JSON.
+// schedule's own, and returns p reencoded, or p itself when it is not one of
+// schedulerCustomerDataTypes.
 //
-// A proto that cannot be decoded may hold customer data the visit cannot see,
-// so sealing fails rather than send it on unsealed, while opening passes it
+// One of them that cannot be decoded may hold customer data the visit cannot
+// see, so sealing fails rather than send it on unsealed, while opening passes it
 // through, the way opening never refuses opaque data.
 func visitSchedulerPayload(ctx context.Context, opts AdminVisitOptions, p *common.Payload, sealing bool) (*common.Payload, error) {
 	encoding := string(p.GetMetadata()[codec.MetadataEncoding])
 	if encoding != encodingProto && encoding != encodingProtoJSON {
+		return p, nil
+	}
+	if !schedulerCustomerDataTypes[protoreflect.FullName(p.GetMetadata()[metadataMessageType])] {
 		return p, nil
 	}
 
