@@ -104,11 +104,6 @@ func requirePolicyFailsClosed(t *testing.T, p *Policy) {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, protoreflect.FullName(name), msg.new().ProtoReflect().Descriptor().FullName(), "the table key must be the message's name")
 
-			for _, path := range msg.readable {
-				_, err := detach(msg.new().ProtoReflect(), path)
-				require.NoError(t, err, "a readable path has to name a field")
-			}
-
 			for _, encoding := range encodings {
 				empty := protoPayload(t, encoding, name, msg.new())
 				want := string(empty.GetData())
@@ -116,7 +111,7 @@ func requirePolicyFailsClosed(t *testing.T, p *Policy) {
 				require.NoError(t, p.Payload(Payload{Payload: empty, Sealer: stubSealer(false, nil)}))
 				require.Equal(t, want, string(empty.GetData()), "%s: nothing in it to seal, so nothing changes", encoding)
 
-				if holdsData(msg.new().ProtoReflect().Descriptor()) {
+				if !msg.readable && holdsData(msg.new().ProtoReflect().Descriptor()) {
 					garbage := &common.Payload{
 						Metadata: map[string][]byte{metadataEncoding: []byte(encoding), metadataMessageType: []byte(name)},
 						Data:     []byte{0xff, 0xff, 0xff},

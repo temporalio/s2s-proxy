@@ -125,7 +125,7 @@ func TestPoliciesSealEveryPayloadAndFailureButTheReadableOnes(t *testing.T) {
 		}
 
 		for name, msg := range p.Messages {
-			if !holdsData(msg.new().ProtoReflect().Descriptor()) {
+			if msg.readable || !holdsData(msg.new().ProtoReflect().Descriptor()) {
 				continue
 			}
 
@@ -142,13 +142,6 @@ func TestPoliciesSealEveryPayloadAndFailureButTheReadableOnes(t *testing.T) {
 					}
 					covered += len(all)
 
-					// What the message lists as readable is allowed to stay.
-					readable := proto.Clone(m)
-					for _, path := range msg.readable {
-						_, err := detach(readable.ProtoReflect(), path)
-						require.NoError(t, err)
-					}
-
 					wire := protoPayload(t, "binary/protobuf", name, m)
 					require.NoError(t, p.Payload(Payload{Payload: wire, Sealer: stubSealer(false, nil)}))
 
@@ -156,11 +149,7 @@ func TestPoliciesSealEveryPayloadAndFailureButTheReadableOnes(t *testing.T) {
 					require.NoError(t, codecs["binary/protobuf"].unmarshal(wire.GetData(), after))
 
 					for _, canary := range all {
-						if !contains(t, readable, canary) {
-							// It was in a readable part, which stays as it is.
-							continue
-						}
-						require.NotContains(t, canaries(t, after), canary, "round %d: %s of %s is still readable, and nothing lists it as readable", round, canary, name)
+						require.NotContains(t, canaries(t, after), canary, "round %d: %s of %s is still readable", round, canary, name)
 					}
 				}
 				require.NotZero(t, covered, "the fill reached no payload or failure in %s, so this proved nothing", name)

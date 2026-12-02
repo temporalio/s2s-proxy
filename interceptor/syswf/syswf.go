@@ -130,7 +130,7 @@ func (p *Policy) LeavesFailures() bool { return p.Messages == nil }
 // Payload seals or opens one payload of a workflow the policy claims.
 //
 // A payload that is a proto message is decoded, and what it holds is sealed in
-// full bar what its table entry lists as readable. Any other payload is sealed
+// full unless its table entry says the worker decodes it. Any other payload is sealed
 // whole unless a Readable position says its worker decodes it. A message the
 // table does not list is an error, and so is one that does not decode, which a
 // message newer than this proxy knows would not.
@@ -158,7 +158,7 @@ func (p *Policy) Payload(pl Payload) error {
 	}
 
 	m := msg.new()
-	if !holdsData(m.ProtoReflect().Descriptor()) {
+	if msg.readable || !holdsData(m.ProtoReflect().Descriptor()) {
 		return nil
 	}
 	if err := codec.unmarshal(pl.Payload.GetData(), m); err != nil {
@@ -166,13 +166,10 @@ func (p *Policy) Payload(pl Payload) error {
 	}
 
 	before := proto.Clone(m)
-	if err := withReadableDetached(m, msg.readable, func() error {
-		if err := pl.message(m); err != nil {
-			return err
-		}
-
-		return pl.requireSealed(m)
-	}); err != nil {
+	if err := pl.message(m); err != nil {
+		return err
+	}
+	if err := pl.requireSealed(m); err != nil {
 		return err
 	}
 	if proto.Equal(before, m) {

@@ -2,7 +2,6 @@ package syswf
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 
 	"go.temporal.io/api/common/v1"
@@ -28,9 +27,8 @@ type (
 	// message is a message type a system workflow's payload may hold.
 	message struct {
 		new func() proto.Message
-		// readable lists, by dotted field path, what of the message its worker
-		// decodes. Everything else the message holds is sealed.
-		readable []string
+		// readable is set when the worker decodes the message itself, so none of it is sealed.
+		readable bool
 	}
 )
 
@@ -50,7 +48,7 @@ const payloadsWrapperName = "temporal.api.common.v1.Payloads"
 
 var payloadsWrapper = message{
 	new:      func() proto.Message { return &common.Payloads{} },
-	readable: []string{"payloads"},
+	readable: true,
 }
 
 // registeredMessages is messages for the registered types with the given full
@@ -119,74 +117,6 @@ func holdsDataVisiting(md protoreflect.MessageDescriptor, visiting map[protorefl
 		holdsMemo.Store(name, found)
 	}
 	return found
-}
-
-// withReadableDetached runs fn with the fields at the given dotted paths taken out
-// of m, so that sealing m leaves them alone, and puts them back afterwards.
-func withReadableDetached(m proto.Message, paths []string, fn func() error) error {
-	var restore []func()
-	defer func() {
-		for i := len(restore) - 1; i >= 0; i-- {
-			restore[i]()
-		}
-	}()
-
-	for _, path := range paths {
-		r, err := detach(m.ProtoReflect(), path)
-		if err != nil {
-			return err
-		}
-		if r != nil {
-			restore = append(restore, r)
-		}
-	}
-
-	return fn()
-}
-
-// detach clears the field at the dotted path under m and returns what puts it back,
-// or nil when it was not set.
-func detach(m protoreflect.Message, path string) (func(), error) {
-	parts := strings.Split(path, ".")
-	for i, part := range parts {
-		fd := m.Descriptor().Fields().ByName(protoreflect.Name(part))
-		if fd == nil {
-			return nil, fmt.Errorf("readable path %q: %s has no field %q", path, m.Descriptor().FullName(), part)
-		}
-		if !m.Has(fd) {
-			return nil, nil
-		}
-
-		if i == len(parts)-1 {
-			// Clearing a list or a map empties what Get returned, so what is put back is a copy.
-			held := m.Get(fd)
-			switch {
-			case fd.IsList():
-				copied := m.NewField(fd).List()
-				for j := 0; j < held.List().Len(); j++ {
-					copied.Append(held.List().Get(j))
-				}
-				held = protoreflect.ValueOfList(copied)
-			case fd.IsMap():
-				copied := m.NewField(fd).Map()
-				held.Map().Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
-					copied.Set(k, v)
-					return true
-				})
-				held = protoreflect.ValueOfMap(copied)
-			}
-
-			m.Clear(fd)
-			return func() { m.Set(fd, held) }, nil
-		}
-
-		if fd.Kind() != protoreflect.MessageKind || fd.IsList() || fd.IsMap() {
-			return nil, fmt.Errorf("readable path %q: %s is not a message field", path, fd.FullName())
-		}
-		m = m.Mutable(fd).Message()
-	}
-
-	return nil, nil
 }
 
 // keyOf returns the key under which payload sits in a map field of parent, or "".
