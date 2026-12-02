@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
@@ -30,6 +31,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/temporalio/s2s-proxy/config"
+	"github.com/temporalio/s2s-proxy/metrics"
 )
 
 // recordingObserver remembers what it was told, as "kind path".
@@ -1155,47 +1157,31 @@ func TestAdminEncryptorRefusesUnknownSchedulerMessage(t *testing.T) {
 	require.True(t, ok)
 }
 
-type recordingSystemWorkflowObserver struct{ seen []string }
-
-func (o *recordingSystemWorkflowObserver) SystemWorkflowPayloads(policy, direction, namespaceID, workflowID string) {
-	o.seen = append(o.seen, policy+" "+direction+" "+namespaceID+" "+workflowID)
-}
-
-func TestAdminEncryptorReportsSystemWorkflowPayloads(t *testing.T) {
+func TestAdminEncryptorCountsSystemWorkflowPayloads(t *testing.T) {
 	task := func(workflowID string) *replication.ReplicationTask {
 		task := activityTaskIn("ns-id", payloads("data"))
 		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
 		return task
 	}
+	count := func(direction string) float64 {
+		return testutil.ToFloat64(metrics.EncryptionSystemWorkflowPayloads.WithLabelValues("worker deployment", direction, "ns-id"))
+	}
 
-	t.Run("a policy handled them", func(t *testing.T) {
-		obs := &recordingSystemWorkflowObserver{}
-		cfg := reverseConfig(&fakeVault{})
-		cfg.SystemWorkflowObserver = obs
-		e := requireAdminEncryptor(t, cfg)
+	t.Run("sealing and opening are counted apart, and an ordinary workflow is not counted", func(t *testing.T) {
+		sealed, opened := count("seal"), count("open")
 
-		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
-		require.Equal(t, []string{"worker deployment seal ns-id temporal-sys-worker-deployment:d"}, obs.seen)
-	})
+		seal := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+		require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
+		require.Greater(t, count("seal"), sealed)
+		require.Equal(t, opened, count("open"))
 
-	t.Run("opening is reported as opening", func(t *testing.T) {
-		obs := &recordingSystemWorkflowObserver{}
-		cfg := adminConfig(&fakeVault{})
-		cfg.SystemWorkflowObserver = obs
-		e := requireAdminEncryptor(t, cfg)
+		open := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+		require.NoError(t, adminCall(t, open.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
+		require.Greater(t, count("open"), opened)
 
-		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
-		require.Equal(t, []string{"worker deployment open ns-id temporal-sys-worker-deployment:d"}, obs.seen)
-	})
-
-	t.Run("an ordinary workflow is not reported", func(t *testing.T) {
-		obs := &recordingSystemWorkflowObserver{}
-		cfg := reverseConfig(&fakeVault{})
-		cfg.SystemWorkflowObserver = obs
-		e := requireAdminEncryptor(t, cfg)
-
-		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("wf")), func() error { return nil }))
-		require.Empty(t, obs.seen)
+		before := count("seal")
+		require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("wf")), func() error { return nil }))
+		require.Equal(t, before, count("seal"))
 	})
 
 	t.Run("an unknown system workflow names its namespace in the error", func(t *testing.T) {

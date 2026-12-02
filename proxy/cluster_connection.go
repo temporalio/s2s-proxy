@@ -360,14 +360,13 @@ func newEncryptors(
 		}
 
 		admin, err := interceptor.NewAdminEncryptor(interceptor.AdminEncryptorConfig{
-			EncryptorConfig:        ec,
-			AllowOpaquePlaintext:   cfg.AllowOpaquePlaintext,
-			Observer:               observer,
-			Namespaces:             names,
-			StrictNamespaces:       cfg.NamespaceBinding == config.NamespaceBindingStrict,
-			NamespaceObserver:      newNamespaceObserver(logger),
-			SystemWorkflowObserver: newSystemWorkflowObserver(logger),
-			VisitErrors:            newVisitErrorObserver(logger),
+			EncryptorConfig:      ec,
+			AllowOpaquePlaintext: cfg.AllowOpaquePlaintext,
+			Observer:             observer,
+			Namespaces:           names,
+			StrictNamespaces:     cfg.NamespaceBinding == config.NamespaceBindingStrict,
+			NamespaceObserver:    newNamespaceObserver(logger),
+			VisitErrors:          newVisitErrorObserver(logger),
 		})
 		if err != nil {
 			return connEncryptors{}, err

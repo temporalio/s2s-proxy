@@ -8,14 +8,8 @@ import (
 	"go.temporal.io/api/proxy"
 
 	"github.com/temporalio/s2s-proxy/interceptor/syswf"
+	"github.com/temporalio/s2s-proxy/metrics"
 )
-
-// SystemWorkflowObserver hears about every group of payloads a system workflow
-// policy handled in place of sealing them whole, so a workflow that was given
-// one by mistake, or by a user's choice of ID, can be noticed.
-type SystemWorkflowObserver interface {
-	SystemWorkflowPayloads(policy, direction, namespaceID, workflowID string)
-}
 
 // systemWorkflowPayloads returns a copy of opts that leaves the payloads of system
 // executions to their policy. See [syswf.For]. The policy seals what it means to
@@ -25,7 +19,6 @@ func systemWorkflowPayloads(
 	opts *proxy.VisitPayloadsOptions,
 	failures *proxy.VisitFailuresOptions,
 	sealed func(*common.Payload) bool,
-	obs SystemWorkflowObserver,
 ) *proxy.VisitPayloadsOptions {
 	if opts == nil {
 		return nil
@@ -43,13 +36,12 @@ func systemWorkflowPayloads(
 		if policy == nil {
 			return visitor(ctx, ps)
 		}
-		if obs != nil {
-			direction := "seal"
-			if open {
-				direction = "open"
-			}
-			obs.SystemWorkflowPayloads(policy.Name, direction, info.NamespaceID, info.WorkflowID)
+
+		direction := "seal"
+		if open {
+			direction = "open"
 		}
+		metrics.EncryptionSystemWorkflowPayloads.WithLabelValues(policy.Name, direction, info.NamespaceID).Inc()
 
 		sealer := syswf.Sealer{
 			Open: open,

@@ -271,7 +271,7 @@ workflow there is an error.
 
 - `enc_system_workflow_payloads_total{policy,direction,namespace_id}` counts payload groups a policy handled
   instead of sealing whole. A namespace that should not have system workflows showing up here is worth looking at.
-- The proxy logs each handled workflow ID, throttled.
+
 
 ## Known limits
 

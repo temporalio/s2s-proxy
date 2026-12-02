@@ -57,8 +57,6 @@ type (
 		// NamespaceObserver hears about namespace IDs that failed to resolve,
 		// whether the payload then failed or fell back. Optional.
 		NamespaceObserver NamespaceObserver
-		// SystemWorkflowObserver hears about payloads of system workflows. Optional.
-		SystemWorkflowObserver SystemWorkflowObserver
 		// VisitErrors hears about every unary call or stream failed because a
 		// message could not be sealed or opened, with the full error, which the
 		// caller of a unary call only gets a generic status for. Optional.
@@ -125,7 +123,7 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		restore := visitFailureOpts(restoreFailure)
 
 		var err error
-		if open, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, codec.Chain.Decode), restore, nil, cfg.SystemWorkflowObserver), restore, true, openOpaque); err != nil {
+		if open, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, codec.Chain.Decode), restore, nil), restore, true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -137,7 +135,7 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 
 			sealed := alreadySealed(cfg.AlreadySealedEncodings)
 			sealFn := sealUnlessSealed(sealed)
-			if seal, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, sealFn), encode, sealed, cfg.SystemWorkflowObserver), systemWorkflowFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			if seal, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, sealFn), encode, sealed), systemWorkflowFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}
