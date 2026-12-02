@@ -82,8 +82,6 @@ func TestFailoverVersionPlanGuarantees(t *testing.T) {
 		testClusterPair(),
 		{source: clusterInfo{"a", 3, 12}, target: clusterInfo{"b", 7, 1000}},
 		{source: clusterInfo{"a", 1, 10}, target: clusterInfo{"b", 2, 1000000}},
-		// Target initial version is not below the source increment.
-		{source: clusterInfo{"a", 1, 10}, target: clusterInfo{"b", 10, 20}},
 	} {
 		rc := replicationConfig(c.target.name, c.source.name, c.target.name)
 		for v := int64(1); v < 5000; v++ {
@@ -98,14 +96,32 @@ func TestFailoverVersionPlanGuarantees(t *testing.T) {
 	}
 }
 
-// The source cannot detect a cutover by remainder when the target's initial
-// version is not below the source increment; the plan rewrites it anyway.
-func TestFailoverVersionPlanLargeTargetInitialVersion(t *testing.T) {
-	c := clusterPair{source: clusterInfo{"self-hosted", 1, 10}, target: clusterInfo{"cloud", 10, 20}}
-	// The source computes 11/10*10+10 = 20 for the target; 20 % 20 == 0.
-	p, err := c.plan("migration", replicationConfig("cloud", "self-hosted", "cloud"), 20, nil)
-	require.NoError(t, err)
-	require.EqualValues(t, 30, p.to)
+// For every valid pair of small increments and initial versions, the rewrite
+// skips at most one candidate and never fails.
+func TestNextTargetVersionSkipsAtMostOnce(t *testing.T) {
+	for sourceFVI := int64(2); sourceFVI <= 14; sourceFVI++ {
+		for targetFVI := int64(2); targetFVI <= 14; targetFVI++ {
+			for sourceIFV := int64(1); sourceIFV < min(sourceFVI, targetFVI); sourceIFV++ {
+				for targetIFV := int64(1); targetIFV < min(sourceFVI, targetFVI); targetIFV++ {
+					if sourceIFV == targetIFV {
+						continue
+					}
+					c := clusterPair{source: clusterInfo{"s", sourceIFV, sourceFVI}, target: clusterInfo{"t", targetIFV, targetFVI}}
+					for v := int64(1); v <= 2*sourceFVI*targetFVI; v++ {
+						if c.target.owns(v) {
+							continue
+						}
+						got, err := c.nextTargetVersion(v)
+						require.NoError(t, err)
+						first := v + (targetIFV-v%targetFVI+targetFVI)%targetFVI
+						require.Contains(t, []int64{first, first + targetFVI}, got)
+						require.True(t, c.target.owns(got))
+						require.False(t, c.source.owns(got))
+					}
+				}
+			}
+		}
+	}
 }
 
 func TestFailoverVersionPlanScope(t *testing.T) {
@@ -219,6 +235,10 @@ func TestNewClusterPair(t *testing.T) {
 		{"missing name", describe("", 1, 7), describe("cloud", 2, 10)},
 		{"zero increment", describe("self-hosted", 1, 0), describe("cloud", 2, 10)},
 		{"initial version not below increment", describe("self-hosted", 1, 7), describe("cloud", 10, 10)},
+		{"target initial version not below source increment", describe("self-hosted", 1, 10), describe("cloud", 10, 20)},
+		// Every version cloud could own (1,000,011, 2,000,011, ...) is also owned by self-hosted.
+		{"every target version owned by source", describe("self-hosted", 1, 10), describe("cloud", 11, 1000000)},
+		{"source initial version not below target increment", describe("self-hosted", 12, 20), describe("cloud", 2, 10)},
 		{"same initial version", describe("self-hosted", 2, 7), describe("cloud", 2, 10)},
 		{"same cluster", describe("cloud", 1, 7), describe("cloud", 2, 10)},
 	} {

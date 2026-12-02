@@ -14,10 +14,6 @@ import (
 	"github.com/temporalio/s2s-proxy/logging"
 )
 
-// maxFailoverVersionRewriteAttempts bounds the collision skip loop. Avoiding
-// only the source's initial version needs at most one skip.
-const maxFailoverVersionRewriteAttempts = 64
-
 type clusterInfo struct {
 	name                     string
 	initialFailoverVersion   int64
@@ -49,6 +45,15 @@ func newClusterPair(source, target *adminservice.DescribeClusterResponse) (clust
 	if c.source.name == c.target.name || c.source.initialFailoverVersion == c.target.initialFailoverVersion {
 		return clusterPair{}, fmt.Errorf("clusters %q and %q must have different names and initial failover versions", c.source.name, c.target.name)
 	}
+	// Each initial version must be below the other cluster's increment. Otherwise
+	// every version one cluster owns can also be owned by the other, and no
+	// handover can produce a version only the new active cluster owns. Temporal
+	// 1.32+ refuses to register such a remote cluster for the same reason.
+	for _, pair := range [][2]clusterInfo{{c.source, c.target}, {c.target, c.source}} {
+		if pair[0].initialFailoverVersion >= pair[1].failoverVersionIncrement {
+			return clusterPair{}, fmt.Errorf("initial failover version %d of cluster %q must be below the failover version increment %d of cluster %q", pair[0].initialFailoverVersion, pair[0].name, pair[1].failoverVersionIncrement, pair[1].name)
+		}
+	}
 	return c, nil
 }
 
@@ -65,7 +70,11 @@ func (c clusterPair) collisionPossible() bool {
 }
 
 // nextTargetVersion returns the smallest version above v that the target owns
-// and the source does not.
+// and the source does not. At most one candidate is skipped: adding the target
+// increment changes the remainder modulo the source increment unless the source
+// increment divides the target increment, and then every candidate's remainder
+// is the target's initial version, which differs from the source's because it
+// is below the source increment.
 func (c clusterPair) nextTargetVersion(v int64) (int64, error) {
 	t := c.target
 	// Non-zero because v is not target-owned.
@@ -74,16 +83,18 @@ func (c clusterPair) nextTargetVersion(v int64) (int64, error) {
 		return 0, fmt.Errorf("failover version overflow: %d", v)
 	}
 	next := v + delta
-	for range maxFailoverVersionRewriteAttempts {
-		if !c.source.owns(next) {
-			return next, nil
-		}
-		if next > math.MaxInt64-t.failoverVersionIncrement {
-			return 0, fmt.Errorf("failover version overflow: %d", next)
-		}
-		next += t.failoverVersionIncrement
+	if !c.source.owns(next) {
+		return next, nil
 	}
-	return 0, fmt.Errorf("no failover version above %d is owned by %s without colliding with %s", v, t.name, c.source.name)
+	if next > math.MaxInt64-t.failoverVersionIncrement {
+		return 0, fmt.Errorf("failover version overflow: %d", next)
+	}
+	next += t.failoverVersionIncrement
+	if c.source.owns(next) {
+		// Unreachable for a pair accepted by newClusterPair.
+		return 0, fmt.Errorf("no failover version above %d is owned by %s without colliding with %s", v, t.name, c.source.name)
+	}
+	return next, nil
 }
 
 // scopeNotReplicated is the common out-of-scope reason; it is not logged.
@@ -132,38 +143,43 @@ func (c clusterPair) plan(ns string, replicationConfig *replicationpb.NamespaceR
 	case len(clusters) != 2:
 		unchanged.outOfScope = "namespace is replicated to clusters other than the source and target"
 		return unchanged, nil
-	case active != c.source.name && active != c.target.name:
-		unchanged.outOfScope = "active cluster is neither the source nor the target"
-		return unchanged, nil
 	case version <= 0:
 		unchanged.outOfScope = "namespace failover version is not positive"
 		return unchanged, nil
 	}
 
-	if active == c.source.name {
+	switch active {
+	case c.source.name:
+		// The source writes at this version, so the target must not read it as its own.
 		if c.target.owns(version) {
 			return failoverVersionPlan{}, fmt.Errorf("namespace %q failover version %d collides: %s would read it as its own while %s is active", ns, version, c.target.name, active)
 		}
 		return unchanged, nil
-	}
-	if c.target.owns(version) {
+	case c.target.name:
+		if c.target.owns(version) {
+			return unchanged, nil
+		}
+		to, err := c.nextTargetVersion(version)
+		if err != nil {
+			return failoverVersionPlan{}, fmt.Errorf("namespace %q: %w", ns, err)
+		}
+		return failoverVersionPlan{
+			from:               version,
+			to:                 to,
+			rewriteLastHistory: len(history) > 0 && history[len(history)-1] != nil && history[len(history)-1].GetFailoverVersion() == version,
+		}, nil
+	default:
+		// The server rejects an active cluster outside the cluster list, so this
+		// only guards against malformed metadata.
+		unchanged.outOfScope = "active cluster is neither the source nor the target"
 		return unchanged, nil
 	}
-	to, err := c.nextTargetVersion(version)
-	if err != nil {
-		return failoverVersionPlan{}, fmt.Errorf("namespace %q: %w", ns, err)
-	}
-	return failoverVersionPlan{
-		from:               version,
-		to:                 to,
-		rewriteLastHistory: len(history) > 0 && history[len(history)-1] != nil && history[len(history)-1].GetFailoverVersion() == version,
-	}, nil
 }
 
-// clusterPair fetches both clusters' failover version settings once
+// loadClusterPair fetches both clusters' failover version settings once
 // and caches them; they never change for a cluster. The translation header makes
 // a proxy on the path return raw values instead of its FVI override.
-func (s *adminServiceProxyServer) clusterPair(ctx context.Context) (clusterPair, error) {
+func (s *adminServiceProxyServer) loadClusterPair(ctx context.Context) (clusterPair, error) {
 	s.clusterPairMu.Lock()
 	defer s.clusterPairMu.Unlock()
 	if s.cachedClusterPair != nil {
@@ -202,7 +218,7 @@ func (s *adminServiceProxyServer) planNamespaceFailoverVersion(ctx context.Conte
 	if !s.overrides.RewriteNamespaceFailoverVersion {
 		return failoverVersionPlan{from: version, to: version}, nil
 	}
-	c, err := s.clusterPair(ctx)
+	c, err := s.loadClusterPair(ctx)
 	if err != nil {
 		return failoverVersionPlan{}, err
 	}
