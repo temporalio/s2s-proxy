@@ -925,6 +925,7 @@ func sealLeavingClusterA(c *config.ClusterConnConfig) {
 		Default:              &config.KeyPolicy{URI: testEncryptionKeyURI, Duration: time.Hour},
 		NamespaceBinding:     config.NamespaceBindingOff,
 		AllowOpaquePlaintext: true,
+		SystemWorkflows:      true,
 	}
 }
 

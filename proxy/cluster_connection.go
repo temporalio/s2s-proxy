@@ -188,7 +188,7 @@ func newClusterConnection(
 	}
 
 	cc.outboundClient.encryptors, cc.inboundClient.encryptors, err = newEncryptors(lifetime, connConfig.EncryptionConfig,
-		nsTranslations, cc.inboundClient.conn, extensions, cc.loggers.Get(LogClusterConnection))
+		nsTranslations, cc.inboundClient.conn, connConfig.Local.CredentialIdentity(), extensions, cc.loggers.Get(LogClusterConnection))
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +319,7 @@ func newEncryptors(
 	cfg config.EncryptionConfig,
 	nsTranslations collect.StaticBiMap[string, string],
 	local grpc.ClientConnInterface,
+	identity config.CredentialIdentity,
 	extensions extension.Connections,
 	logger log.Logger,
 ) (outbound, inbound connEncryptors, err error) {
@@ -346,9 +347,10 @@ func newEncryptors(
 	binding := vault.NewBindingMeter()
 
 	// Classifying runs needs names even when nothing is bound, so names always
-	// exists; the binder only gets it when binding is on. Runs are classified
-	// whether or not this side seals, because opening a system run's outer
-	// payload visits the customer payloads nested in it.
+	// exists; the binder only gets it when binding is on. With system
+	// workflows on, runs are classified whether or not this side seals,
+	// because opening a system run's outer payload visits the customer
+	// payloads nested in it.
 	localClient := workflowservice.NewWorkflowServiceClient(local)
 	runNames := newNamespaceNames(localClient)
 	var names interceptor.NamespaceResolver
@@ -356,7 +358,18 @@ func newEncryptors(
 		names = runNames
 	}
 	runObserver := newRunObserver(logger)
-	runs := newRunKinds(runNames, adminservice.NewAdminServiceClient(local), runKindsCacheSize, runObserver)
+	var runs interceptor.RunClassifier
+	if cfg.SystemWorkflows {
+		kinds := newRunKinds(runNames, adminservice.NewAdminServiceClient(local), runKindsCacheSize, runObserver)
+		// Only the proxy's own credentials, or none, can be checked now: by
+		// default the lookups carry the caller's, and there is no caller yet.
+		if identity != config.CredentialIdentityDefault {
+			if err := kinds.check(lifetime, logger); err != nil {
+				return connEncryptors{}, connEncryptors{}, errors.Join(err, v.Close())
+			}
+		}
+		runs = kinds
+	}
 
 	side := func(reverse bool) (connEncryptors, error) {
 		ec := interceptor.EncryptorConfig{

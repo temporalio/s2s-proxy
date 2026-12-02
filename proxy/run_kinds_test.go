@@ -637,3 +637,40 @@ func TestSystemRunLookupRepairsInvalidUTF8(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, 1, d.calls())
 }
+
+func TestRunKindsCheckFailsOnlyWhenRefused(t *testing.T) {
+	denied := wireErr(serviceerror.NewPermissionDenied("no", ""))
+	unauthenticated := status.Error(codes.Unauthenticated, "who are you")
+	down := status.Error(codes.Unavailable, "connection refused")
+	notFound := wireErr(serviceerror.NewNotFound("no such run"))
+
+	for _, tt := range []struct {
+		name       string
+		nsErr      error
+		historyErr error
+		wantErr    string
+	}{
+		{name: "both answer", historyErr: notFound},
+		{name: "describe namespace denied", nsErr: denied, historyErr: notFound, wantErr: "DescribeNamespace"},
+		{name: "raw history denied", historyErr: denied, wantErr: "GetWorkflowExecutionRawHistoryV2"},
+		{name: "raw history unauthenticated", historyErr: unauthenticated, wantErr: "GetWorkflowExecutionRawHistoryV2"},
+		{name: "cluster unreachable", nsErr: down, historyErr: down},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ns := &fakeDescriber{names: map[string]string{primitives.SystemNamespaceID: systemNamespaceName}, err: tt.nsErr}
+			d := &fakeRunDescriber{err: tt.historyErr}
+			k := newRunKinds(newNamespaceNames(ns), d, 100, &fakeRunObserver{})
+
+			err := k.check(t.Context(), log.NewTestLogger())
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+
+			require.Equal(t, []string{primitives.SystemNamespaceID}, ns.asked, "both calls are made whatever the other answers")
+			require.Equal(t, 1, d.calls())
+			require.Equal(t, primitives.SystemNamespaceID, d.asked[0].GetNamespaceId())
+		})
+	}
+}

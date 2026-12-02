@@ -61,14 +61,15 @@ type (
 	// Enabled is set, so a broken policy gets reported before someone switches
 	// it on.
 	//
-	// Payloads of the server's own system workflows, the runs on its reserved
-	// per-namespace task queues and every run in the temporal-system namespace
-	// (schedules, batch operations, worker deployments), cross unsealed so the
-	// peer's server can run them after a handover. Customer payloads nested
-	// inside them, such as the input of the workflow a schedule starts, stay
-	// sealed, and so do customer failures nested inside them when Failures is
-	// set. Their memos are customer data too and are sealed, except for the
-	// keys the server writes and reads itself (ScheduleInfo, batch_operation_*,
+	// With SystemWorkflows, payloads of the server's own system workflows, the
+	// runs on its reserved per-namespace task queues and every run in the
+	// temporal-system namespace (schedules, batch operations, worker
+	// deployments), cross unsealed so the peer's server can run them after a
+	// handover. Customer payloads nested inside them, such as the input of the
+	// workflow a schedule starts, stay sealed, and so do customer failures
+	// nested inside them when Failures is set, and their own failures' text.
+	// Their memos are customer data too and are sealed, except for the keys the
+	// server writes and reads itself (ScheduleInfo, batch_operation_*,
 	// WorkerDeploymentMemo). Search attributes stay readable, as for every
 	// run, and so do the details of a serverless compute provider or scaler in
 	// a worker deployment's compute config, which the server reads. Telling
@@ -76,16 +77,21 @@ type (
 	// GetWorkflowExecutionRawHistoryV2, which reads a run's started event and is
 	// one of the few calls a namespace in handover still answers, and
 	// DescribeNamespace when a run's namespace has to be looked up. Both go to
-	// the local cluster with the credentials the proxy forwards to it, the same
-	// as namespace resolution, so whenever keys are configured those
-	// credentials must allow both. CHASM (V2) schedules are not supported yet.
-	// An older proxy cannot open the nested payloads sealed inside system
-	// payloads, so once system runs have replicated, don't roll the receiving
-	// proxy back below this version. The server protos the proxy is built with
-	// must be at least as new as the servers on both sides: a system payload
-	// with fields or types the proxy does not know fails to seal, stalling
-	// replication, and is passed to the local cluster unopened, counted in
-	// enc_nested_open_skipped_total.
+	// the local cluster with the credentials the proxy uses there, the same as
+	// namespace resolution, so with SystemWorkflows on those credentials must
+	// allow both; a lookup that fails fails the replication message carrying
+	// the run. When local.credentials.identity is "proxy" or "strip" the proxy
+	// checks this at startup and refuses to start if either call is denied.
+	// Under "default" the caller's credentials are forwarded, which do not exist
+	// at startup, so nothing is checked. CHASM (V2) schedules are not supported
+	// yet. An older proxy, or one with SystemWorkflows off, cannot open the
+	// nested payloads sealed inside system payloads, so turn it on for the
+	// receiving proxy before the sending one, and once system runs have
+	// replicated, don't roll the receiving proxy back or turn it off there. The
+	// server protos the proxy is built with must be at least as new as the
+	// servers on both sides: a system payload with fields or types the proxy
+	// does not know fails to seal, stalling replication, and is passed to the
+	// local cluster unopened, counted in enc_nested_open_skipped_total.
 	EncryptionConfig struct {
 		// Seal payloads leaving for the peer, which requires Default to be set.
 		// Opening does not depend on it: with Enabled off but Default still set,
@@ -97,6 +103,11 @@ type (
 		// must restore them, so upgrade it first: one that does not leaves the
 		// "Encoded failure" placeholder in place of the message
 		Failures bool `yaml:"failures,omitempty"`
+		// Leave the payloads of the server's own system workflows readable, as
+		// described above, rather than sealing them like any other. Requires
+		// Default. Off, they are sealed whole and no run is looked up. Applies to
+		// opening as well, so turn it on for the receiving proxy first
+		SystemWorkflows bool `yaml:"systemWorkflows,omitempty"`
 		// How sealed payloads are bound to their namespace through AES-GCM additional
 		// data: "off", "permissive", or "strict". Required whenever Default is set,
 		// because the right mode depends on whether payloads sealed without a binding
@@ -169,6 +180,13 @@ func (e *EncryptionConfig) Validate() error {
 				return errors.New("requires encryption to be enabled")
 			case on && slices.Contains(e.AlreadySealedEncodings, "json/plain"):
 				return errors.New(`cannot be used with "json/plain" in alreadySealedEncodings, which would send encoded failures unsealed`)
+			}
+
+			return nil
+		}),
+		validation.Field("systemWorkflows", e.SystemWorkflows, func(on bool) error {
+			if on && e.Default == nil {
+				return errors.New("requires keys to be configured in default")
 			}
 
 			return nil

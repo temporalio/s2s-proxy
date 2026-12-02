@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -908,20 +910,22 @@ func TestClusterConnectionEncryptionDisabled(t *testing.T) {
 func TestNewEncryptorsAreNilWithoutKeys(t *testing.T) {
 	// No encryption block at all: nothing to seal or open with, and no reason to
 	// visit a single payload.
-	outbound, inbound, err := newEncryptors(t.Context(), config.EncryptionConfig{}, nil, nil, nil, log.NewTestLogger())
+	outbound, inbound, err := newEncryptors(t.Context(), config.EncryptionConfig{}, nil, nil, config.CredentialIdentityDefault, nil, log.NewTestLogger())
 	require.NoError(t, err)
 	require.Equal(t, connEncryptors{}, outbound)
 	require.Equal(t, connEncryptors{}, inbound)
 }
 
-func TestEncryptorsClassifyRunsWhenKeysConfigured(t *testing.T) {
+func TestEncryptorsClassifyRunsWithSystemWorkflows(t *testing.T) {
 	// Not parallel: swaps the package-level admin encryptor constructor.
 	for _, tt := range []struct {
-		name    string
-		enabled bool
+		name            string
+		enabled         bool
+		systemWorkflows bool
 	}{
-		{"enabled, binding off", true},
-		{"disabled, binding off", false},
+		{"enabled, binding off", true, true},
+		{"disabled, binding off", false, true},
+		{"system workflows off", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []interceptor.AdminEncryptorConfig
@@ -934,19 +938,73 @@ func TestEncryptorsClassifyRunsWhenKeysConfigured(t *testing.T) {
 
 			cfg := config.EncryptionConfig{
 				Enabled:          tt.enabled,
+				SystemWorkflows:  tt.systemWorkflows,
 				Default:          &config.KeyPolicy{URI: testEncryptionKeyURI, Duration: time.Hour},
 				NamespaceBinding: config.NamespaceBindingOff,
 			}
-			_, _, err := newEncryptors(t.Context(), cfg, nil, nil, nil, log.NewTestLogger())
+			_, _, err := newEncryptors(t.Context(), cfg, nil, nil, config.CredentialIdentityDefault, nil, log.NewTestLogger())
 			require.NoError(t, err)
 
 			require.Len(t, got, 2)
 			for _, c := range got {
+				require.Nil(t, c.Namespaces, "binding is off, so the binder gets no names")
+				if !tt.systemWorkflows {
+					require.Nil(t, c.Runs, "with system workflows off, no run is classified")
+					continue
+				}
 				require.NotNil(t, c.Runs)
 				require.NotNil(t, c.RunObserver)
-				require.Nil(t, c.Namespaces, "binding is off, so the binder gets no names")
 			}
-			require.Same(t, got[0].Runs, got[1].Runs, "both sides share one classifier")
+			if tt.systemWorkflows {
+				require.Same(t, got[0].Runs, got[1].Runs, "both sides share one classifier")
+			}
+		})
+	}
+}
+
+// refusingConn is a local cluster that refuses every call as permission
+// denied, and counts them.
+type refusingConn struct{ calls atomic.Int32 }
+
+func (c *refusingConn) Invoke(context.Context, string, any, any, ...grpc.CallOption) error {
+	c.calls.Add(1)
+	return status.Error(codes.PermissionDenied, "not for you")
+}
+
+func (c *refusingConn) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, status.Error(codes.Unimplemented, "no streams")
+}
+
+func TestNewEncryptorsChecksRunLookupsWithTheProxysOwnCredentials(t *testing.T) {
+	for _, tt := range []struct {
+		identity        config.CredentialIdentity
+		systemWorkflows bool
+		wantErr         bool
+	}{
+		{config.CredentialIdentityProxy, true, true},
+		{config.CredentialIdentityStrip, true, true},
+		// The caller's credentials, which the lookups use, don't exist yet.
+		{config.CredentialIdentityDefault, true, false},
+		{config.CredentialIdentityProxy, false, false},
+	} {
+		t.Run(fmt.Sprintf("%s, system workflows %t", tt.identity, tt.systemWorkflows), func(t *testing.T) {
+			cfg := config.EncryptionConfig{
+				Enabled:          true,
+				SystemWorkflows:  tt.systemWorkflows,
+				Default:          &config.KeyPolicy{URI: testEncryptionKeyURI, Duration: time.Hour},
+				NamespaceBinding: config.NamespaceBindingOff,
+			}
+			local := &refusingConn{}
+			_, _, err := newEncryptors(t.Context(), cfg, nil, local, tt.identity, nil, log.NewTestLogger())
+			if !tt.wantErr {
+				require.NoError(t, err)
+				require.Zero(t, local.calls.Load(), "nothing is checked")
+				return
+			}
+
+			require.ErrorContains(t, err, "encryption.systemWorkflows")
+			require.ErrorContains(t, err, "DescribeNamespace refused")
+			require.ErrorContains(t, err, "GetWorkflowExecutionRawHistoryV2 refused")
 		})
 	}
 }
@@ -1171,7 +1229,11 @@ func TestClusterConnectionBindsToThePeerNamespace(t *testing.T) {
 	})
 
 	t.Run("replication reaches the peer bound to the peer's name", func(t *testing.T) {
-		c := startEncryptingConnection(t, true, translated(config.NamespaceBindingPermissive))
+		c := startEncryptingConnection(t, true, func(cc *config.ClusterConnConfig) {
+			translated(config.NamespaceBindingPermissive)(cc)
+			// Classifying the task's run is what looks its namespace up.
+			cc.EncryptionConfig.SystemWorkflows = true
+		})
 		c.localAdmin.setNext(replicationOf(activityReplicationTaskIn(testNamespaceID, plainPayload(`"heartbeat"`))))
 
 		resp, err := recvReplication(t, c.inbound)

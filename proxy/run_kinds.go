@@ -16,6 +16,7 @@ import (
 	"go.temporal.io/server/common/primitives"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/temporalio/s2s-proxy/interceptor"
@@ -185,6 +186,65 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 	k.addLocal(key, system)
 
 	return system, nil
+}
+
+// check makes both calls a lookup takes, DescribeNamespace and
+// GetWorkflowExecutionRawHistoryV2, about the temporal-system namespace and a
+// run that does not exist, with whatever credentials the local connection
+// attaches. It returns an error naming each call the local cluster refused,
+// with PermissionDenied or Unauthenticated: one refused now would fail every
+// lookup, and with it replication. Any other answer, the cluster being
+// unreachable included, is logged and passes, so the proxy does not depend on
+// starting after the cluster.
+func (k *runKinds) check(ctx context.Context, logger log.Logger) error {
+	var refusals []error
+	verify := func(call string, err error) {
+		switch {
+		case err == nil:
+		case refused(err):
+			refusals = append(refusals, fmt.Errorf("%s refused: %w", call, err))
+		default:
+			logger.Warn("Could not check that the local cluster allows the lookups system workflows take",
+				tag.NewStringTag("call", call), tag.Error(err))
+		}
+	}
+
+	_, err := k.names.LocalName(ctx, primitives.SystemNamespaceID)
+	verify("DescribeNamespace", err)
+
+	ctx, cancel := context.WithTimeout(ctx, runLookupTimeout)
+	defer cancel()
+	_, err = k.client.GetWorkflowExecutionRawHistoryV2(ctx, &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+		NamespaceId: primitives.SystemNamespaceID,
+		Execution:   &common.WorkflowExecution{WorkflowId: "s2s-proxy-startup-check", RunId: "00000000-0000-0000-0000-000000000000"},
+		EndEventId:  servercommon.EndEventID,
+		// The run does not exist, so NotFound is the expected answer.
+		MaximumPageSize: 1,
+	})
+	if isNotFound(err) {
+		err = nil
+	}
+	verify("GetWorkflowExecutionRawHistoryV2", err)
+
+	if len(refusals) > 0 {
+		return fmt.Errorf("the local cluster refuses the lookups encryption.systemWorkflows needs, so grant the credentials the proxy uses there both calls or turn it off: %w", errors.Join(refusals...))
+	}
+
+	return nil
+}
+
+// refused reports a call the cluster turned down for the caller's credentials.
+func refused(err error) bool {
+	if errors.As(err, new(*serviceerror.PermissionDenied)) {
+		return true
+	}
+
+	switch status.Code(err) {
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return true
+	default:
+		return false
+	}
 }
 
 // startedTaskQueue returns the task queue a run's history says it was started
