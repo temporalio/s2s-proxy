@@ -1152,3 +1152,98 @@ func TestAdminEncryptorRefusesUnknownSchedulerMessage(t *testing.T) {
 	_, ok := asVisitError(err)
 	require.True(t, ok)
 }
+
+type recordingSystemObserver struct{ seen []string }
+
+func (o *recordingSystemObserver) SystemPayloads(policy, direction, namespaceID, workflowID string) {
+	o.seen = append(o.seen, policy+" "+direction+" "+namespaceID+" "+workflowID)
+}
+
+func TestAdminEncryptorReportsSystemPayloads(t *testing.T) {
+	task := func(workflowID string) *replication.ReplicationTask {
+		task := activityTaskIn("ns-id", payloads("data"))
+		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
+		return task
+	}
+
+	t.Run("a policy handled them", func(t *testing.T) {
+		obs := &recordingSystemObserver{}
+		cfg := reverseConfig(&fakeVault{})
+		cfg.SystemObserver = obs
+		e := requireAdminEncryptor(t, cfg)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
+		require.Equal(t, []string{"worker deployment seal ns-id temporal-sys-worker-deployment:d"}, obs.seen)
+	})
+
+	t.Run("opening is reported as opening", func(t *testing.T) {
+		obs := &recordingSystemObserver{}
+		cfg := adminConfig(&fakeVault{})
+		cfg.SystemObserver = obs
+		e := requireAdminEncryptor(t, cfg)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
+		require.Equal(t, []string{"worker deployment open ns-id temporal-sys-worker-deployment:d"}, obs.seen)
+	})
+
+	t.Run("an ordinary workflow is not reported", func(t *testing.T) {
+		obs := &recordingSystemObserver{}
+		cfg := reverseConfig(&fakeVault{})
+		cfg.SystemObserver = obs
+		e := requireAdminEncryptor(t, cfg)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("wf")), func() error { return nil }))
+		require.Empty(t, obs.seen)
+	})
+
+	t.Run("an unknown system workflow names its namespace in the error", func(t *testing.T) {
+		e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+		err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-unknown:x")), func() error { return nil })
+		require.Error(t, err)
+		visitErr, ok := asVisitError(err)
+		require.True(t, ok)
+		require.ErrorContains(t, visitErr.Unwrap(), `"temporal-sys-unknown:x" in namespace "ns-id"`)
+		require.NotContains(t, visitErr.GRPCStatus().Message(), "temporal-sys-unknown", "the peer is only told generically")
+	})
+}
+
+func TestAdminEncryptorSystemWorkflowFailuresAndOpaqueData(t *testing.T) {
+	t.Run("failures of a system workflow are not sealed", func(t *testing.T) {
+		cfg := reverseConfig(&fakeVault{})
+		cfg.EncodeFailures = true
+		e := requireAdminEncryptor(t, cfg)
+
+		task := failedActivityTask(appFailure("system message", "system stack"))
+		task.GetSyncActivityTaskAttributes().NamespaceId = "ns-id"
+		task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-worker-deployment:d"
+		reply := dlqReply(task)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+		require.Equal(t, "system message", reply.GetReplicationTasks()[0].GetSyncActivityTaskAttributes().GetLastFailure().GetMessage())
+	})
+
+	t.Run("failures of an ordinary workflow still are", func(t *testing.T) {
+		cfg := reverseConfig(&fakeVault{})
+		cfg.EncodeFailures = true
+		e := requireAdminEncryptor(t, cfg)
+
+		task := failedActivityTask(appFailure("user message", "user stack"))
+		task.GetSyncActivityTaskAttributes().WorkflowId = "wf"
+		reply := dlqReply(task)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+		requireFailureSealed(t, reply.GetReplicationTasks()[0].GetSyncActivityTaskAttributes().GetLastFailure())
+	})
+
+	t.Run("opaque data of a system workflow is still refused", func(t *testing.T) {
+		e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+		task := hsmTask("hsm-state")
+		task.GetSyncHsmAttributes().NamespaceId = primitives.SystemNamespaceID
+		task.GetSyncHsmAttributes().WorkflowId = "temporal-sys-worker-deployment:d"
+
+		err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task), func() error { return nil })
+		requireGenericVisitError(t, err, "allowOpaquePlaintext")
+	})
+}

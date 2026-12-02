@@ -64,7 +64,7 @@ func For(info ExecutionInfo) (Policy, error) {
 	}
 
 	if strings.HasPrefix(info.WorkflowID, systemPrefix) {
-		return nil, fmt.Errorf("no encryption policy for system workflow %q", info.WorkflowID)
+		return nil, fmt.Errorf("no encryption policy for system workflow %q in namespace %q", info.WorkflowID, info.NamespaceID)
 	}
 
 	return nil, nil

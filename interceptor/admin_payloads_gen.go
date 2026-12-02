@@ -25,7 +25,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 		y1 := root.GetCacheMutableState()
 		{
 			ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-			ctx = withWorkflowID(ctx, "")
+			ctx = withWorkflowID(ctx, y1.GetExecutionInfo().GetWorkflowId())
 			for _, val1 := range y1.GetActivityInfos() {
 				y2 := val1.GetLastHeartbeatDetails()
 				if err := visitMessage(ctx, opts, y2); err != nil {
@@ -104,7 +104,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 		y2 := root.GetDatabaseMutableState()
 		{
 			ctx := withNamespaceID(ctx, y2.GetExecutionInfo().GetNamespaceId())
-			ctx = withWorkflowID(ctx, "")
+			ctx = withWorkflowID(ctx, y2.GetExecutionInfo().GetWorkflowId())
 			for _, val1 := range y2.GetActivityInfos() {
 				y3 := val1.GetLastHeartbeatDetails()
 				if err := visitMessage(ctx, opts, y3); err != nil {
@@ -264,7 +264,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						y4 := x2.GetStateMutation()
 						{
 							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							ctx = withWorkflowID(ctx, "")
+							ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 							y5 := y4.GetExecutionInfo()
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
@@ -346,7 +346,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						y4 := x2.GetState()
 						{
 							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							ctx = withWorkflowID(ctx, "")
+							ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 							for _, val1 := range y4.GetActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y5); err != nil {
@@ -429,7 +429,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				y1 := x1.GetWorkflowState()
 				{
 					ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-					ctx = withWorkflowID(ctx, "")
+					ctx = withWorkflowID(ctx, y1.GetExecutionInfo().GetWorkflowId())
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y2); err != nil {
@@ -595,7 +595,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						y4 := x2.GetStateMutation()
 						{
 							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							ctx = withWorkflowID(ctx, "")
+							ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 							y5 := y4.GetExecutionInfo()
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
@@ -677,7 +677,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						y4 := x2.GetState()
 						{
 							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							ctx = withWorkflowID(ctx, "")
+							ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 							for _, val1 := range y4.GetActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y5); err != nil {
@@ -760,7 +760,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				y1 := x1.GetWorkflowState()
 				{
 					ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-					ctx = withWorkflowID(ctx, "")
+					ctx = withWorkflowID(ctx, y1.GetExecutionInfo().GetWorkflowId())
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y2); err != nil {
@@ -935,7 +935,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						y5 := x2.GetStateMutation()
 						{
 							ctx := withNamespaceID(ctx, y5.GetExecutionInfo().GetNamespaceId())
-							ctx = withWorkflowID(ctx, "")
+							ctx = withWorkflowID(ctx, y5.GetExecutionInfo().GetWorkflowId())
 							y6 := y5.GetExecutionInfo()
 							{
 								ctx := withNamespaceID(ctx, y6.GetNamespaceId())
@@ -1017,7 +1017,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						y5 := x2.GetState()
 						{
 							ctx := withNamespaceID(ctx, y5.GetExecutionInfo().GetNamespaceId())
-							ctx = withWorkflowID(ctx, "")
+							ctx = withWorkflowID(ctx, y5.GetExecutionInfo().GetWorkflowId())
 							for _, val1 := range y5.GetActivityInfos() {
 								y6 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y6); err != nil {
@@ -1100,7 +1100,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				y2 := x1.GetWorkflowState()
 				{
 					ctx := withNamespaceID(ctx, y2.GetExecutionInfo().GetNamespaceId())
-					ctx = withWorkflowID(ctx, "")
+					ctx = withWorkflowID(ctx, y2.GetExecutionInfo().GetWorkflowId())
 					for _, val1 := range y2.GetActivityInfos() {
 						y3 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y3); err != nil {
@@ -1267,7 +1267,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							y4 := x2.GetStateMutation()
 							{
 								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								ctx = withWorkflowID(ctx, "")
+								ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 								y5 := y4.GetExecutionInfo()
 								{
 									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
@@ -1349,7 +1349,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							y4 := x2.GetState()
 							{
 								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								ctx = withWorkflowID(ctx, "")
+								ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 								for _, val2 := range y4.GetActivityInfos() {
 									y5 := val2.GetLastHeartbeatDetails()
 									if err := visitMessage(ctx, opts, y5); err != nil {
@@ -1432,7 +1432,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					y1 := x1.GetWorkflowState()
 					{
 						ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-						ctx = withWorkflowID(ctx, "")
+						ctx = withWorkflowID(ctx, y1.GetExecutionInfo().GetWorkflowId())
 						for _, val2 := range y1.GetActivityInfos() {
 							y2 := val2.GetLastHeartbeatDetails()
 							if err := visitMessage(ctx, opts, y2); err != nil {
@@ -1643,7 +1643,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							y4 := x3.GetStateMutation()
 							{
 								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								ctx = withWorkflowID(ctx, "")
+								ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 								y5 := y4.GetExecutionInfo()
 								{
 									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
@@ -1725,7 +1725,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							y4 := x3.GetState()
 							{
 								ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-								ctx = withWorkflowID(ctx, "")
+								ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 								for _, val1 := range y4.GetActivityInfos() {
 									y5 := val1.GetLastHeartbeatDetails()
 									if err := visitMessage(ctx, opts, y5); err != nil {
@@ -1808,7 +1808,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					y1 := x2.GetWorkflowState()
 					{
 						ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-						ctx = withWorkflowID(ctx, "")
+						ctx = withWorkflowID(ctx, y1.GetExecutionInfo().GetWorkflowId())
 						for _, val1 := range y1.GetActivityInfos() {
 							y2 := val1.GetLastHeartbeatDetails()
 							if err := visitMessage(ctx, opts, y2); err != nil {
@@ -1909,7 +1909,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			y4 := x1.GetStateMutation()
 			{
 				ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-				ctx = withWorkflowID(ctx, "")
+				ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 				y5 := y4.GetExecutionInfo()
 				{
 					ctx := withNamespaceID(ctx, y5.GetNamespaceId())
@@ -1991,7 +1991,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			y4 := x1.GetState()
 			{
 				ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-				ctx = withWorkflowID(ctx, "")
+				ctx = withWorkflowID(ctx, y4.GetExecutionInfo().GetWorkflowId())
 				for _, val1 := range y4.GetActivityInfos() {
 					y5 := val1.GetLastHeartbeatDetails()
 					if err := visitMessage(ctx, opts, y5); err != nil {

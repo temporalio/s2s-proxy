@@ -366,6 +366,7 @@ func newEncryptors(
 			Namespaces:           names,
 			StrictNamespaces:     cfg.NamespaceBinding == config.NamespaceBindingStrict,
 			NamespaceObserver:    newNamespaceObserver(logger),
+			SystemObserver:       newSystemObserver(logger),
 			VisitErrors:          newVisitErrorObserver(logger),
 		})
 		if err != nil {
