@@ -286,10 +286,9 @@ func newClusterConnection(
 // and an admin encryptor apiece, or zero values when cfg names no keys. All of
 // them share one vault, which holds KEKs until lifetime ends.
 //
-// The two sides are mirror images, so the peer only ever sees sealed payloads
-// and the local cluster only ever sees opened ones. Outbound seals what the
-// local cluster sends and opens what the peer returns; inbound opens what the
-// peer sends and seals what the local cluster returns.
+// Outbound seals local requests and opens replies from the peer. Inbound opens
+// peer requests and seals local replies, preserving verified system executions
+// in replication replies so the receiving server can replay them.
 //
 // Workflow and operator payloads are bound to the namespace's name on the peer,
 // nsTranslations' remote side, or the local name when it has no mapping. Both
@@ -343,6 +342,11 @@ func newEncryptors(
 		names = newNamespaceNames(workflowservice.NewWorkflowServiceClient(local))
 	}
 
+	var executions interceptor.ExecutionClassifier
+	if cfg.Enabled {
+		executions = newExecutionClassifier(lifetime, adminservice.NewAdminServiceClient(local))
+	}
+
 	side := func(reverse bool) (connEncryptors, error) {
 		ec := interceptor.EncryptorConfig{
 			Enabled:                cfg.Enabled,
@@ -361,6 +365,7 @@ func newEncryptors(
 
 		admin, err := interceptor.NewAdminEncryptor(interceptor.AdminEncryptorConfig{
 			EncryptorConfig:      ec,
+			Executions:           executions,
 			AllowOpaquePlaintext: cfg.AllowOpaquePlaintext,
 			Observer:             observer,
 			Namespaces:           names,

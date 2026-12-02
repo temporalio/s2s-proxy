@@ -699,6 +699,18 @@ func (s *recordingAdminService) GetDLQReplicationMessages(context.Context, *admi
 	}, nil
 }
 
+func (s *recordingAdminService) GetWorkflowExecutionRawHistoryV2(_ context.Context, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+	start := executionStart("application", "application-queue", "")
+	if req.GetExecution().GetRunId() == "system-run" {
+		start = executionStart("temporal-sys-scheduler-workflow", "temporal-sys-per-ns-tq", "TemporalScheduler")
+	}
+	blob, err := serialization.NewSerializer().SerializeEvents([]*historypb.HistoryEvent{start})
+	if err != nil {
+		return nil, err
+	}
+	return &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*commonpb.DataBlob{blob}}, nil
+}
+
 func plainPayload(data string) *commonpb.Payload {
 	return &commonpb.Payload{
 		Metadata: map[string][]byte{codec.MetadataEncoding: []byte("json/plain")},
@@ -923,6 +935,7 @@ func activityReplicationTask(details ...*commonpb.Payload) *replicationspb.Repli
 	return &replicationspb.ReplicationTask{
 		Attributes: &replicationspb.ReplicationTask_SyncActivityTaskAttributes{
 			SyncActivityTaskAttributes: &replicationspb.SyncActivityTaskAttributes{
+				NamespaceId: testNamespaceID, WorkflowId: "workflow", RunId: "ordinary-run",
 				Details: &commonpb.Payloads{Payloads: details},
 			},
 		},
@@ -963,6 +976,21 @@ func TestClusterConnectionEncryptsReplicationStreams(t *testing.T) {
 		got := activityDetail(t, resp)
 		require.Equal(t, codec.EncryptionEncoding, encodingOf(got))
 		require.NotContains(t, string(got.GetData()), "heartbeat")
+	})
+
+	t.Run("verified system replication reaches the peer in its original encoding", func(t *testing.T) {
+		system := activityReplicationTask(plainPayload(`"system heartbeat"`))
+		system.GetSyncActivityTaskAttributes().RunId = "system-run"
+		ordinary := activityReplicationTask(plainPayload(`"application heartbeat"`))
+		c.localAdmin.setNext(replicationOf(system, ordinary))
+
+		resp, err := recvReplication(t, c.inbound)
+		require.NoError(t, err)
+		replTasks := resp.GetMessages().GetReplicationTasks()
+		require.Len(t, replTasks, 2)
+		require.True(t, proto.Equal(system, replTasks[0]))
+		got := replTasks[1].GetSyncActivityTaskAttributes().GetDetails().GetPayloads()[0]
+		require.Equal(t, codec.EncryptionEncoding, encodingOf(got))
 	})
 
 	t.Run("sealed replication from the peer reaches the local cluster opened", func(t *testing.T) {
@@ -1013,7 +1041,9 @@ func TestClusterConnectionEncryptsFailures(t *testing.T) {
 	failedTask := func(f *failurepb.Failure) *replicationspb.ReplicationTask {
 		return &replicationspb.ReplicationTask{
 			Attributes: &replicationspb.ReplicationTask_SyncActivityTaskAttributes{
-				SyncActivityTaskAttributes: &replicationspb.SyncActivityTaskAttributes{LastFailure: f},
+				SyncActivityTaskAttributes: &replicationspb.SyncActivityTaskAttributes{
+					NamespaceId: testNamespaceID, WorkflowId: "workflow", RunId: "ordinary-run", LastFailure: f,
+				},
 			},
 		}
 	}
