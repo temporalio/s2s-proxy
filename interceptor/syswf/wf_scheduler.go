@@ -1,8 +1,6 @@
 package syswf
 
 import (
-	"strings"
-
 	"go.temporal.io/api/common/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
 	schedspb "go.temporal.io/server/api/schedule/v1"
@@ -14,14 +12,19 @@ import (
 // its payloads, so a payload is not sealed whole: it is decoded, and only the
 // user data inside it is sealed. The rest stays readable.
 //
+// What its worker reads, in service/worker/scheduler/workflow.go of the server at
+// the version in go.mod: it decodes its own ScheduleInfo memo (around line 1235)
+// and its tweakables (1328), both non-proto and so left readable. It copies the
+// action's input, memo and headers, the last completion result and the continued
+// failure into the start request without decoding them (943-951, 1499-1530). Only
+// the input and the result are sealed here. The rest is left as it is.
+//
 // A payload that holds a message this file does not list is an error. See
 // [messages.payload]. Each message is linked to its definition in README.md.
-type scheduler struct{}
-
-func (scheduler) Name() string { return "scheduler" }
-
-func (scheduler) Match(info ExecutionInfo) bool {
-	return strings.HasPrefix(info.WorkflowID, primitives.ScheduleWorkflowIDPrefix)
+var scheduler = &Policy{
+	Name:     "scheduler",
+	Prefix:   primitives.ScheduleWorkflowIDPrefix,
+	Messages: schedulerMessages,
 }
 
 // schedulerMessages is every message type a scheduler payload may hold, by the
@@ -63,5 +66,3 @@ var schedulerMessages = messages{
 func actionData(s *schedulepb.Schedule) []*common.Payloads {
 	return []*common.Payloads{s.GetAction().GetStartWorkflow().GetInput()}
 }
-
-func (scheduler) Payload(p Payload) error { return schedulerMessages.payload(p) }

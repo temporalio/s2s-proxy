@@ -1,25 +1,56 @@
 # syswf
 
-Workflows the Temporal server owns (schedules, worker deployments, its own scanners) are replayed by
-the server itself, which reads their payloads. Sealing every payload, as the admin encryptor does for
-ordinary workflows, can break them. Each known type therefore has a **policy** in its own `wf_*.go`
-file that says exactly what is sealed and what is left alone.
+Workflows the Temporal server owns (schedules, worker deployments, its own scanners) are run by the
+server's **system worker**, which has no access to the encryption codec. A payload it decodes or
+inspects therefore has to stay plaintext on the cluster it runs on, or replay breaks. Sealing every
+payload, as the admin encryptor does for ordinary workflows, is not an option for these.
+
+Each known type is a **policy**, a `Policy` value declared in its own `wf_*.go` file, saying exactly
+what is sealed and what is left alone. Only data the workflow passes through without ever decoding it,
+such as the input a schedule starts workflows with, may be sealed.
 
 The package fails closed. Anything it does not recognise is an error, the call or stream message
 fails, and nothing is sent to the peer.
+
+## The two ways to get it wrong
+
+| Mistake | Effect | How it shows |
+|---|---|---|
+| Sealing a field the system worker reads | The workflow cannot replay | Loudly, as a failed or stuck workflow |
+| Leaving user data readable | The user's data leaves unsealed | Silently |
+
+Fail-closed means an unknown shape is an error, never a guess in either direction. The tests below
+guard the first mistake, and short, reviewed field lists guard the second.
 
 ## How a payload reaches a policy
 
 1. The generated admin visitor (`interceptor/admin_payloads_gen.go`) puts the namespace ID and the
    workflow ID of the message being visited on the context.
-2. `systemWorkflowPayloads` in `interceptor/admin_encryptor.go` wraps the payload visitor. It calls
-   `syswf.For` with that identity.
+2. `systemWorkflowPayloads` in `interceptor/admin_system_workflows.go` wraps the payload visitor. It
+   calls `syswf.For` with that identity.
 3. `For` returns a policy, `nil` for an ordinary workflow (sealed whole, as before), or an error.
-4. A policy handles each payload in place. It seals through `Payload.Visit`, which runs the encryptor's
-   own visitor, so keys, namespace binding and metrics are the encryptor's, never the policy's.
+4. The policy handles each payload in place. It seals through `Payload.Visit`, which runs the
+   encryptor's own visitor, so keys, namespace binding and metrics are the encryptor's, never the
+   policy's.
 5. Opening runs the same path with `Payload.Open` set. It must be the exact inverse of sealing.
 
-Matching is by workflow ID only. Run tracking was tried and removed. See Known limits.
+Matching is by workflow ID only. See Known limits.
+
+## A policy
+
+```go
+var scheduler = &Policy{
+	Name:     "scheduler",
+	Prefix:   primitives.ScheduleWorkflowIDPrefix,
+	Messages: schedulerMessages,
+}
+```
+
+- `Name` labels the policy in errors, logs and the metric.
+- `Prefix` is the start of the workflow IDs it claims, and is never empty.
+- `Namespace`, optional, limits it to one namespace ID.
+- `Messages` is every message type its payloads may hold, and what to seal in each. Nil leaves every
+  payload as it is. A payload naming a type not listed is an error.
 
 ## Fail-closed controls
 
@@ -33,6 +64,8 @@ Matching is by workflow ID only. Run tracking was tried and removed. See Known l
 | Only user data is sealed | `message.userData` | The policy lists what to seal. Everything else stays as it was |
 | Explicit lists | `registeredMessages` | No package wildcards. A server upgrade that adds a message fails a test |
 | Errors are marked `VisitError` | `systemWorkflowPayloads` | The peer sees only a generic status. The full cause is logged locally |
+| Shared suite | `TestPolicies` | Every registered policy gets the same checks, with no test to forget |
+| Worker view | `requireOnlyUserDataChanges` | A sealed payload differs from the original only in its user data |
 
 Two cases pass without a table check: a payload that is not a proto message (a time or an ID), and
 every payload of the system namespace policy. Both are deliberate, and both are listed under Known
@@ -40,24 +73,23 @@ limits.
 
 ## Adding a type
 
-1. **Find out what the workflow does.** Read the server source for its workflow ID prefix, the
-   messages it puts in payloads (workflow input, signals, updates, activity arguments and results),
-   and which of them contain user data. The proto packages and the `service/worker/<name>` directory
-   are the places to start.
-2. **Create `wf_<name>.go`** with a struct and three methods:
-   - `Name()` is a short stable label. It is used in errors, logs and as a metric label.
-   - `Match(ExecutionInfo) bool` is a workflow ID prefix test and nothing else. Use the server's own
-     constant for the prefix where one exists. It must not match more than the type, and it must not
-     overlap another policy, since the first match in `policies` wins.
-   - `Payload(Payload) error` handles one payload, in place.
-3. **Choose how its payloads are handled.**
-   - Messages with user data to seal: a `messages{...}` map, as in `wf_scheduler.go`. Each entry has
-     `new` and a `userData` function returning the parts to seal.
+1. **Find out what the workflow reads.** Read its worker source under `service/worker/<name>` in the
+   server for its workflow ID prefix and every payload it handles: workflow input, signals, updates,
+   activity arguments and results, memo, and failures. Mark each one **decoded** (the worker reads
+   it, so it stays plaintext) or **passed through** (copied on without decoding, so it may be
+   sealed). Look for `payload.Decode`, `converter` calls, `.Get(&x)` on a result, and any field the
+   code branches on. Keep the file and line of what you found in the comment above the policy.
+2. **Create `wf_<name>.go`** with a `Policy` declaration, and its message table beside it.
+   - `Prefix` is the server's own constant for the ID where one exists.
+   - It must not overlap another policy's prefix. The first match in `policies` wins, and
+     `TestPolicies` checks that each policy is the one that claims its own prefix.
+3. **Fill in the messages.**
+   - Messages with pass-through user data: a `messages{...}` map, as in `wf_scheduler.go`. Each entry
+     has `new` and a `userData` function returning the pass-through parts to seal.
    - Messages with nothing to seal: `registeredMessages(names...)` with an explicit list, as in
      `wf_worker_deployment.go`. Never a package prefix.
-   - Whole payloads sealed or left alone with no message table: `sealWhole` or `leaveAsIs`. Use these
-     only when the type has no proto messages, and say why in the comment.
-4. **Register it** in the `policies` slice in `syswf.go`. Put narrower policies before broader ones.
+   - A workflow with no proto messages at all: leave `Messages` nil, and say why in the comment.
+4. **Register it** in the `policies` slice in `syswf.go`.
 5. **Write the tests** in a paired `wf_<name>_test.go` (see Testing). `TestEveryPolicyHasATestFile`
    fails for a `wf_*.go` without one.
 6. **List its messages** in Message types below, each linked to its proto definition.
@@ -71,40 +103,48 @@ limits.
 - Do not set `DiscardUnknown` when decoding. Dropping unknown fields on re-encode corrupts the
   message the server reads.
 - Do not seal by any means other than `Payload.Visit`.
+- Never seal a field the worker decodes. When unsure, leave it readable and say so in the comment.
 - Treat opening as seriously as sealing. A payload a peer sealed whole must still open under a policy
-  that seals nothing, which is what `leaveAsIs` does.
+  that seals nothing.
 - Keep `userData` functions to field getters. They run on every payload.
 
 ## When an error is encountered
 
 An error from a policy ends that call or stream message. The peer gets a generic internal status and
 the proxy logs the full cause (`visitErrorObserver`, throttled to one line per second), and counts it
-in `enc_admin_visit_failures_total` by method. A replication stream that hits one may end, (how it recovers is untested).
+in `enc_admin_visit_failures_total` by method. A replication stream that hits one may end (how it
+recovers is untested).
 
 | Message | Meaning | What to do |
 |---|---|---|
 | `no encryption policy for system workflow "<id>" in namespace "<ns>"` | A `temporal-sys-` workflow nothing claims | Check whether it is a real server workflow. If so, add a policy. If a user started it, see Known limits |
 | `no encryption policy for workflow "<id>" in the system namespace` | An unprefixed workflow in the system namespace | Find what created it. Add a policy if it is the server's. Do not widen the system namespace policy to hide it |
-| `<policy> payload: unknown message type "<name>"` | The server started using a message the table does not list | Decide whether it holds user data. Add it to the table with `userData`, or to the explicit list if it holds none. Add a test, release |
+| `<policy> payload: unknown message type "<name>"` | The server started using a message the table does not list | Decide whether the worker decodes it and whether it holds user data. Add it to the table accordingly, add a test, release |
 | `<policy> payload: decode "<name>": ...` | The proxy's compiled protos are older than the server's, or the payload is corrupt | Update the server module the proxy builds against. Do not relax decoding |
-| `... encode "<name>": ...` | Re-encoding failed after sealing | Treat as a bug. Nothing was sent. Reproduce with the logged workflow ID |
+| `<policy> payload: encode "<name>": ...` | Re-encoding failed after sealing | Treat as a bug. Nothing was sent. Reproduce with the logged workflow ID |
 
 There is no runtime override. Fixing a stalled stream today needs a code change and a release. Do not
 make the error go away by skipping the check or sealing nothing.
 
 ## Testing
 
-For every new policy:
+`TestPolicies` runs `requirePolicyFailsClosed` over every policy in `policies`, so a new one is
+checked without extra code: it claims its own prefix and nothing earlier does, a plain value is not
+sealed and still opens, an unknown or empty message type is an error, a message with no user data is
+left byte for byte, an undecodable payload is an error, and every table key is the message's own name.
 
-- A paired `wf_<name>_test.go`. The name is checked.
-- A row in `TestFor` for its ID, and one for a near-miss that must not match.
-- A policy test with a known message, an unknown message name (error), an undecodable payload (error),
-  a plain non-proto payload (passes), and, where there is no user data, proof the bytes are unchanged.
+For every new policy, its `wf_<name>_test.go` adds:
+
+- A row in `TestFor` for its ID, and one for a near miss that must not match.
+- For each message with user data, `requireOnlyUserDataChanges`: seal a sample that sets the fields
+  the worker reads, and require that the sealed message differs from the original only in its user
+  data. This is what catches a sealed field the worker needs.
+- That a sealing error from the encryptor is returned, not swallowed.
 - If it uses `registeredMessages`, a test that the list equals the registry's messages for that
   package, as `TestDeploymentMessagesAreTheServers` does, so a server upgrade has to decide.
-- If it has a `userData` function, a seal and open round trip through
-  `TestAdminEncryptorSealsSchedulerUserDataOnly`'s pattern in `interceptor/admin_encryptor_test.go`:
-  user data sealed on the wire, the rest readable, and the original restored on open.
+- If it seals user data, an end to end round trip in `interceptor/admin_encryptor_test.go`, as
+  `TestAdminEncryptorSealsSchedulerUserDataOnly` does: user data sealed on the wire, the rest
+  readable, and the original restored on open.
 
 ## Verifying against a real run
 
@@ -112,7 +152,7 @@ Unit tests use payloads built by hand. Before relying on a policy, replicate a r
 type through two proxied clusters and confirm the peer replays it. Check the
 `enc_system_workflow_payloads_total` metric moved for that policy, and that no
 `enc_admin_visit_failures_total` was recorded. An error here is the table missing a message the
-server really sends.
+server really sends, and a stuck workflow is a field sealed that the worker reads.
 
 ## Message types
 
@@ -226,7 +266,8 @@ are, and any other workflow there is an error.
   workflow has its payloads left unsealed. A forged unlisted `temporal-sys-` ID makes replication of
   that message fail.
 - **Failures are skipped for every policy.** The failure visitor leaves any matched workflow's
-  failures unsealed. It is not table driven.
+  failures unsealed, because no policy has yet shown its worker never reads one. It is not table
+  driven.
 - **Scheduler seals the action input only.** The started workflow's memo and headers, and a failure's
   details, are left as they are.
 - **Plain payloads pass.** A non-proto payload in a matched workflow is not checked.

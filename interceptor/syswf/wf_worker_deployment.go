@@ -1,8 +1,6 @@
 package syswf
 
 import (
-	"strings"
-
 	_ "go.temporal.io/server/api/deployment/v1" // registers the message types
 	"go.temporal.io/server/common/worker_versioning"
 )
@@ -11,18 +9,11 @@ import (
 // ID prefix extends the deployment's. Their payloads are the messages listed
 // below and are left as they are, user-provided version metadata included,
 // until their user data is listed here as the scheduler's is. A message not
-// listed is an error. See [messages.payload]. Each message is linked to its
-// definition in README.md.
-type workerDeployment struct{}
-
-func (workerDeployment) Name() string { return "worker deployment" }
-
-func (workerDeployment) Match(info ExecutionInfo) bool {
-	return strings.HasPrefix(info.WorkflowID, worker_versioning.WorkerDeploymentWorkflowIDPrefix)
-}
-
-func (workerDeployment) Payload(p Payload) error {
-	return deploymentMessages.payload(p)
+// listed is an error. Each message is linked to its definition in README.md.
+var workerDeployment = &Policy{
+	Name:     "worker deployment",
+	Prefix:   worker_versioning.WorkerDeploymentWorkflowIDPrefix,
+	Messages: registeredMessages(deploymentMessageNames...),
 }
 
 // deploymentPackage is the proto package of the messages below.
@@ -93,5 +84,3 @@ var deploymentMessageNames = []string{
 	"temporal.server.api.deployment.v1.WorkerDeploymentWorkflowArgs",
 	"temporal.server.api.deployment.v1.WorkerDeploymentWorkflowMemo",
 }
-
-var deploymentMessages = registeredMessages(deploymentMessageNames...)

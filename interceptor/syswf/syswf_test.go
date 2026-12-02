@@ -21,6 +21,7 @@ func TestFor(t *testing.T) {
 		"worker deployment":                {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment:d"}, "worker deployment", false},
 		"worker deployment version":        {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment-version:d:b"}, "worker deployment", false},
 		"unknown system workflow":          {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-unknown:x"}, "", true},
+		"scheduler prefix, near miss":      {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-schedule:x"}, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := For(tc.info)
@@ -29,7 +30,7 @@ func TestFor(t *testing.T) {
 				require.Nil(t, got)
 				return
 			}
-			require.Equal(t, tc.want, got.Name())
+			require.Equal(t, tc.want, got.Name)
 		})
 	}
 }

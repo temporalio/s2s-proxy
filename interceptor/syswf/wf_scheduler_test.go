@@ -2,114 +2,60 @@ package syswf
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	schedspb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/common/payload"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
-// mark is a Visit that stamps every payload it reaches, standing in for sealing.
-func mark(ps *common.Payloads) error {
-	for _, p := range ps.GetPayloads() {
-		p.Data = append([]byte("S:"), p.GetData()...)
+func userPayloads(values ...string) *common.Payloads {
+	out := &common.Payloads{}
+	for _, v := range values {
+		out.Payloads = append(out.Payloads, payload.EncodeString(v))
 	}
 
-	return nil
+	return out
 }
 
-func schedulerPayload(t *testing.T, encoding, name string, m proto.Message) *common.Payload {
-	var data []byte
-	var err error
-	if encoding == "json/protobuf" {
-		data, err = protojson.Marshal(m)
-	} else {
-		data, err = proto.Marshal(m)
+func scheduleStartingWorkflow(input *common.Payloads) *schedulepb.Schedule {
+	return &schedulepb.Schedule{
+		Spec: &schedulepb.ScheduleSpec{Jitter: durationpb.New(1)},
+		Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
+			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{WorkflowId: "target", Input: input},
+		}},
 	}
-	require.NoError(t, err)
-
-	return &common.Payload{Metadata: map[string][]byte{metadataEncoding: []byte(encoding), metadataMessageType: []byte(name)}, Data: data}
 }
 
+// The scheduler worker reads everything but the data it starts workflows with,
+// so that is all that may be sealed.
 func TestSchedulerSealsOnlyUserData(t *testing.T) {
-	args := &schedspb.StartScheduleArgs{
-		Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
-			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
-				WorkflowId: "target",
-				Input:      &common.Payloads{Payloads: []*common.Payload{payload.EncodeString("secret")}},
-			},
-		}}},
-		State: &schedspb.InternalState{ScheduleId: "sched", LastCompletionResult: &common.Payloads{Payloads: []*common.Payload{payload.EncodeString("result")}}},
-	}
+	const prefix = "temporal.server.api.schedule.v1."
 
-	for _, encoding := range []string{"json/protobuf", "binary/protobuf"} {
-		t.Run(encoding, func(t *testing.T) {
-			p := schedulerPayload(t, encoding, "temporal.server.api.schedule.v1.StartScheduleArgs", args)
-			require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
-
-			got := &schedspb.StartScheduleArgs{}
-			if encoding == "json/protobuf" {
-				require.NoError(t, protojson.Unmarshal(p.GetData(), got))
-			} else {
-				require.NoError(t, proto.Unmarshal(p.GetData(), got))
-			}
-
-			input := got.GetSchedule().GetAction().GetStartWorkflow().GetInput().GetPayloads()[0]
-			require.True(t, strings.HasPrefix(string(input.GetData()), "S:"), "action input is sealed")
-			require.Equal(t, "target", got.GetSchedule().GetAction().GetStartWorkflow().GetWorkflowId(), "the rest stays readable")
-			require.Equal(t, "sched", got.GetState().GetScheduleId())
-			require.True(t, strings.HasPrefix(string(got.GetState().GetLastCompletionResult().GetPayloads()[0].GetData()), "S:"), "last result is sealed")
-		})
-	}
-}
-
-func TestSchedulerFailsClosed(t *testing.T) {
-	t.Run("unknown message", func(t *testing.T) {
-		p := schedulerPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.Surprise", &schedspb.StartWorkflowResponse{})
-		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
+	requireOnlyUserDataChanges(t, scheduler, prefix+"StartScheduleArgs", &schedspb.StartScheduleArgs{
+		Schedule: scheduleStartingWorkflow(userPayloads("secret")),
+		State:    &schedspb.InternalState{ScheduleId: "sched", LastCompletionResult: userPayloads("result")},
 	})
-	t.Run("undecodable message", func(t *testing.T) {
-		p := &common.Payload{
-			Metadata: map[string][]byte{metadataEncoding: []byte("json/protobuf"), metadataMessageType: []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
-			Data:     []byte("{not json"),
-		}
-		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
+	requireOnlyUserDataChanges(t, scheduler, prefix+"FullUpdateRequest", &schedspb.FullUpdateRequest{
+		Schedule:      scheduleStartingWorkflow(userPayloads("secret")),
+		ConflictToken: 7,
 	})
-	t.Run("visit error", func(t *testing.T) {
-		p := schedulerPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.FullUpdateRequest", &schedspb.FullUpdateRequest{Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
-			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{Input: &common.Payloads{Payloads: []*common.Payload{payload.EncodeString("x")}}},
-		}}}})
-		require.Error(t, scheduler{}.Payload(Payload{Payload: p, Visit: func(*common.Payloads) error { return errors.New("boom") }}))
+	requireOnlyUserDataChanges(t, scheduler, prefix+"StartWorkflowRequest", &schedspb.StartWorkflowRequest{
+		Request: &workflowservice.StartWorkflowExecutionRequest{WorkflowId: "target", Input: userPayloads("secret")},
+	})
+	requireOnlyUserDataChanges(t, scheduler, prefix+"WatchWorkflowResponse", &schedspb.WatchWorkflowResponse{
+		ResultFailure: &schedspb.WatchWorkflowResponse_Result{Result: userPayloads("result")},
 	})
 }
 
-func TestSchedulerLeavesPlainPayloads(t *testing.T) {
-	p := payload.EncodeString("nominal")
-	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
-	require.Equal(t, payload.EncodeString("nominal").GetData(), p.GetData())
-}
+func TestSchedulerPropagatesASealingError(t *testing.T) {
+	p := protoPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.FullUpdateRequest",
+		&schedspb.FullUpdateRequest{Schedule: scheduleStartingWorkflow(userPayloads("x"))})
 
-func TestSchedulerLeavesAMessageWithoutUserDataByteForByte(t *testing.T) {
-	p := schedulerPayload(t, "json/protobuf", "temporal.server.api.schedule.v1.CancelWorkflowRequest", &schedspb.CancelWorkflowRequest{RequestId: "r"})
-	want := append([]byte(nil), p.GetData()...)
-
-	require.NoError(t, scheduler{}.Payload(Payload{Payload: p, Visit: mark}))
-	require.Equal(t, want, p.GetData())
-}
-
-// Every message the scheduler table names has to be a real one, so that a typo
-// is not a message that quietly never matches.
-func TestSchedulerMessagesAreRegistered(t *testing.T) {
-	for name := range schedulerMessages {
-		_, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
-		require.NoError(t, err, name)
-	}
+	require.Error(t, scheduler.Payload(Payload{Payload: p, Visit: func(*common.Payloads) error { return errors.New("boom") }}))
 }

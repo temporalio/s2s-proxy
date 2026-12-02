@@ -1,6 +1,6 @@
 // Package syswf says how the payloads of the workflows the server owns are
-// sealed. Each known type has a policy in its own wf_*.go file, and For picks
-// the one that claims an execution by its workflow ID.
+// sealed. Each known type is a Policy declared in its own wf_*.go file, and For
+// picks the one that claims an execution by its workflow ID. See README.md.
 //
 // It fails closed. A workflow ID in the server's own ID space that no policy
 // claims is an error, so nothing is sent for it. An ordinary execution has no
@@ -19,14 +19,19 @@ import (
 const systemWorkflowPrefix = "temporal-sys-"
 
 type (
-	// Policy is how one known type of system workflow is sealed.
-	Policy interface {
-		// Name says which type this is, for errors.
-		Name() string
-		// Match reports whether the execution is of this type.
-		Match(ExecutionInfo) bool
-		// Payload seals or opens one payload of a matching execution, in place.
-		Payload(Payload) error
+	// Policy is how one known type of system workflow is sealed. Each is a
+	// declaration in its own wf_*.go file.
+	Policy struct {
+		// Name labels the policy in errors, logs and metrics.
+		Name string
+		// Namespace limits the policy to one namespace ID. Empty is any.
+		Namespace string
+		// Prefix is the start of the workflow IDs the policy claims. It must not
+		// be empty.
+		Prefix string
+		// Messages is every message type the workflow's payloads may hold. A
+		// payload naming another is an error. Nil leaves every payload as it is.
+		Messages messages
 	}
 
 	// Payload is one payload of a matching execution.
@@ -47,20 +52,20 @@ type (
 )
 
 // policies is every known type. Adding a type means adding a wf_*.go file and a
-// line here.
-var policies = []Policy{
-	systemWorkflowNamespace{},
-	scheduler{},
-	workerDeployment{},
+// line here. A workflow is claimed by the first policy that matches.
+var policies = []*Policy{
+	systemWorkflowNamespace,
+	scheduler,
+	workerDeployment,
 }
 
 // For returns the policy for the execution described by info, or nil for an
 // ordinary execution. A workflow ID in the server's own ID space that no policy
 // claims is an error, and so is any workflow in the system namespace that none
 // does.
-func For(info ExecutionInfo) (Policy, error) {
+func For(info ExecutionInfo) (*Policy, error) {
 	for _, p := range policies {
-		if p.Match(info) {
+		if p.matches(info) {
 			return p, nil
 		}
 	}
@@ -76,6 +81,20 @@ func For(info ExecutionInfo) (Policy, error) {
 	return nil, nil
 }
 
+func (p *Policy) matches(info ExecutionInfo) bool {
+	return (p.Namespace == "" || p.Namespace == info.NamespaceID) && strings.HasPrefix(info.WorkflowID, p.Prefix)
+}
+
+// Payload seals or opens one payload of a workflow the policy claims. See
+// [messages.payload].
+func (p *Policy) Payload(payload Payload) error {
+	if p.Messages == nil {
+		return leaveAsIs(payload)
+	}
+
+	return p.Messages.payload(payload)
+}
+
 // leaveAsIs is the Payload of a policy that seals nothing. Opening still opens,
 // so a payload a peer sealed whole is not left sealed.
 func leaveAsIs(p Payload) error {
@@ -83,10 +102,5 @@ func leaveAsIs(p Payload) error {
 		return nil
 	}
 
-	return sealWhole(p)
-}
-
-// sealWhole is the Payload of a policy that seals every payload.
-func sealWhole(p Payload) error {
 	return p.Visit(&common.Payloads{Payloads: []*common.Payload{p.Payload}})
 }
