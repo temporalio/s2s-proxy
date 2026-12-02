@@ -43,6 +43,7 @@ type (
 		handlers      []*Handler
 		check         func(VisitType, VisitPath, bool) (Action, error)
 		scope         func(string, protoreflect.MessageDescriptor) string
+		mapKeyScope   func(string, protoreflect.FieldDescriptor) string
 		errs          []error
 		// used holds the packages the generated code names, which are the only
 		// ones it may import: types reached through getters are never named.
@@ -126,6 +127,15 @@ func (e *Emitter) SetCheck(check func(VisitType, VisitPath, bool) (Action, error
 // nothing there would use the declarations, and Go refuses unused variables.
 func (e *Emitter) SetScope(scope func(v string, md protoreflect.MessageDescriptor) string) {
 	e.scope = scope
+}
+
+// SetMapKeyScope installs a function offered every map field the generated
+// code ranges over, with the variable holding the key, as long as a scoped
+// handler sits below the map. When it returns code, the loop names its key and
+// each value's subtree opens with that code, the way SetScope's code opens a
+// message's.
+func (e *Emitter) SetMapKeyScope(scope func(key string, fd protoreflect.FieldDescriptor) string) {
+	e.mapKeyScope = scope
 }
 
 // Err returns every error the check reported, sorted so the output is stable.
@@ -288,9 +298,21 @@ func (e *Emitter) emit(out io.Writer, parentVar string, node *Tree) {
 			if desc.IsMap() {
 				varName, freeVar := e.makeVar("val")
 				defer freeVar()
-				writef(out, "for _, %s := range %s.%s {\n", varName, parentVar, vt.GoGetter())
+				child := node.Children[vt.GoName()]
+				var keyCode string
+				if e.mapKeyScope != nil && child.hasScoped() {
+					keyName, freeKey := e.makeVar("key")
+					defer freeKey()
+					if keyCode = e.mapKeyScope(keyName, desc); keyCode != "" {
+						writef(out, "for %s, %s := range %s.%s {\n", keyName, varName, parentVar, vt.GoGetter())
+						writeln(out, keyCode)
+					}
+				}
+				if keyCode == "" {
+					writef(out, "for _, %s := range %s.%s {\n", varName, parentVar, vt.GoGetter())
+				}
 				e.openBlock()
-				e.emit(out, varName, node.Children[vt.GoName()])
+				e.emit(out, varName, child)
 				e.closeBlock()
 				writeln(out, "}")
 			} else if desc.IsList() {

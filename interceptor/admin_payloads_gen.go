@@ -72,7 +72,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			{
 				ctx := withNamespaceID(ctx, y2.GetNamespaceId())
 				ctx = withWorkflowID(ctx, y2.GetWorkflowId())
-				for _, val3 := range y2.GetMemo() {
+				for key3, val3 := range y2.GetMemo() {
+					ctx := withMemoKey(ctx, key3)
 					if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 						return err
 					}
@@ -151,7 +152,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			{
 				ctx := withNamespaceID(ctx, y3.GetNamespaceId())
 				ctx = withWorkflowID(ctx, y3.GetWorkflowId())
-				for _, val3 := range y3.GetMemo() {
+				for key3, val3 := range y3.GetMemo() {
+					ctx := withMemoKey(ctx, key3)
 					if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 						return err
 					}
@@ -269,7 +271,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 								ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-								for _, val1 := range y5.GetMemo() {
+								for key1, val1 := range y5.GetMemo() {
+									ctx := withMemoKey(ctx, key1)
 									if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 										return err
 									}
@@ -393,7 +396,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 								ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-								for _, val3 := range y5.GetMemo() {
+								for key3, val3 := range y5.GetMemo() {
+									ctx := withMemoKey(ctx, key3)
 									if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 										return err
 									}
@@ -476,7 +480,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					{
 						ctx := withNamespaceID(ctx, y2.GetNamespaceId())
 						ctx = withWorkflowID(ctx, y2.GetWorkflowId())
-						for _, val3 := range y2.GetMemo() {
+						for key3, val3 := range y2.GetMemo() {
+							ctx := withMemoKey(ctx, key3)
 							if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 								return err
 							}
@@ -600,7 +605,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 								ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-								for _, val1 := range y5.GetMemo() {
+								for key1, val1 := range y5.GetMemo() {
+									ctx := withMemoKey(ctx, key1)
 									if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 										return err
 									}
@@ -724,7 +730,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 								ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-								for _, val3 := range y5.GetMemo() {
+								for key3, val3 := range y5.GetMemo() {
+									ctx := withMemoKey(ctx, key3)
 									if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 										return err
 									}
@@ -807,7 +814,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					{
 						ctx := withNamespaceID(ctx, y2.GetNamespaceId())
 						ctx = withWorkflowID(ctx, y2.GetWorkflowId())
-						for _, val3 := range y2.GetMemo() {
+						for key3, val3 := range y2.GetMemo() {
+							ctx := withMemoKey(ctx, key3)
 							if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 								return err
 							}
@@ -940,7 +948,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							{
 								ctx := withNamespaceID(ctx, y6.GetNamespaceId())
 								ctx = withWorkflowID(ctx, y6.GetWorkflowId())
-								for _, val1 := range y6.GetMemo() {
+								for key1, val1 := range y6.GetMemo() {
+									ctx := withMemoKey(ctx, key1)
 									if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 										return err
 									}
@@ -1064,7 +1073,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							{
 								ctx := withNamespaceID(ctx, y6.GetNamespaceId())
 								ctx = withWorkflowID(ctx, y6.GetWorkflowId())
-								for _, val3 := range y6.GetMemo() {
+								for key3, val3 := range y6.GetMemo() {
+									ctx := withMemoKey(ctx, key3)
 									if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 										return err
 									}
@@ -1147,7 +1157,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					{
 						ctx := withNamespaceID(ctx, y3.GetNamespaceId())
 						ctx = withWorkflowID(ctx, y3.GetWorkflowId())
-						for _, val3 := range y3.GetMemo() {
+						for key3, val3 := range y3.GetMemo() {
+							ctx := withMemoKey(ctx, key3)
 							if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 								return err
 							}
@@ -1272,7 +1283,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								{
 									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 									ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-									for _, val2 := range y5.GetMemo() {
+									for key2, val2 := range y5.GetMemo() {
+										ctx := withMemoKey(ctx, key2)
 										if err := visitPayloadInPlace(ctx, opts, val2); err != nil {
 											return err
 										}
@@ -1396,7 +1408,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								{
 									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 									ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-									for _, val4 := range y5.GetMemo() {
+									for key4, val4 := range y5.GetMemo() {
+										ctx := withMemoKey(ctx, key4)
 										if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 											return err
 										}
@@ -1479,7 +1492,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						{
 							ctx := withNamespaceID(ctx, y2.GetNamespaceId())
 							ctx = withWorkflowID(ctx, y2.GetWorkflowId())
-							for _, val4 := range y2.GetMemo() {
+							for key4, val4 := range y2.GetMemo() {
+								ctx := withMemoKey(ctx, key4)
 								if err := visitPayloadInPlace(ctx, opts, val4); err != nil {
 									return err
 								}
@@ -1648,7 +1662,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								{
 									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 									ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-									for _, val1 := range y5.GetMemo() {
+									for key1, val1 := range y5.GetMemo() {
+										ctx := withMemoKey(ctx, key1)
 										if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 											return err
 										}
@@ -1772,7 +1787,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 								{
 									ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 									ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-									for _, val3 := range y5.GetMemo() {
+									for key3, val3 := range y5.GetMemo() {
+										ctx := withMemoKey(ctx, key3)
 										if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 											return err
 										}
@@ -1855,7 +1871,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						{
 							ctx := withNamespaceID(ctx, y2.GetNamespaceId())
 							ctx = withWorkflowID(ctx, y2.GetWorkflowId())
-							for _, val3 := range y2.GetMemo() {
+							for key3, val3 := range y2.GetMemo() {
+								ctx := withMemoKey(ctx, key3)
 								if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 									return err
 								}
@@ -1914,7 +1931,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				{
 					ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 					ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-					for _, val1 := range y5.GetMemo() {
+					for key1, val1 := range y5.GetMemo() {
+						ctx := withMemoKey(ctx, key1)
 						if err := visitPayloadInPlace(ctx, opts, val1); err != nil {
 							return err
 						}
@@ -2038,7 +2056,8 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				{
 					ctx := withNamespaceID(ctx, y5.GetNamespaceId())
 					ctx = withWorkflowID(ctx, y5.GetWorkflowId())
-					for _, val3 := range y5.GetMemo() {
+					for key3, val3 := range y5.GetMemo() {
+						ctx := withMemoKey(ctx, key3)
 						if err := visitPayloadInPlace(ctx, opts, val3); err != nil {
 							return err
 						}

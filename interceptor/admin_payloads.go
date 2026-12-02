@@ -86,6 +86,23 @@ func withWorkflowID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, workflowIDKey{}, id)
 }
 
+// memoKeyKey is where the generated visitor leaves the key of the memo entry
+// being visited, for memos held by server-internal messages. Memos in public
+// messages are found through the payload visitor's parent instead.
+type memoKeyKey struct{}
+
+// withMemoKey returns ctx carrying key, the memo entry about to be visited.
+func withMemoKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, memoKeyKey{}, key)
+}
+
+// memoKeyFrom returns the memo key withMemoKey put on ctx, and whether there
+// was one.
+func memoKeyFrom(ctx context.Context) (string, bool) {
+	key, ok := ctx.Value(memoKeyKey{}).(string)
+	return key, ok
+}
+
 // executionInfo is what ctx says about the execution being visited.
 func executionInfo(ctx context.Context) syswf.ExecutionInfo {
 	namespaceID, _ := namespaceIDFrom(ctx)

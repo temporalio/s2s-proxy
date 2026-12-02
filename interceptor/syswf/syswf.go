@@ -13,6 +13,7 @@ import (
 
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/server/common/primitives"
+	"google.golang.org/protobuf/proto"
 )
 
 // systemWorkflowPrefix starts the workflow ID of everything the server owns.
@@ -32,6 +33,14 @@ type (
 		// Messages is every message type the workflow's payloads may hold. A
 		// payload naming another is an error. Nil leaves every payload as it is.
 		Messages messages
+		// UserMemo says the workflow's memo holds user data: every entry is
+		// sealed whole, except those named in ServerMemo, which are handled like
+		// any other payload of the workflow. Off, the memo is handled like any
+		// other payload.
+		UserMemo bool
+		// ServerMemo is the memo entries the server reads, which stay readable
+		// when UserMemo is set.
+		ServerMemo map[string]bool
 	}
 
 	// Payload is one payload of a matching execution.
@@ -40,8 +49,12 @@ type (
 		Open bool
 		// Payload is changed in place.
 		Payload *common.Payload
-		// Visit seals or opens, as Open says, every payload in m.
-		Visit func(m *common.Payloads) error
+		// Memo is set when the payload is a memo entry, and MemoKey names it.
+		Memo    bool
+		MemoKey string
+		// Visit seals or opens, as Open says, every payload in m, a public API
+		// message such as Payloads, a schedule action, or a failure.
+		Visit func(m proto.Message) error
 	}
 
 	// ExecutionInfo is what is known about the execution a payload belongs to.
@@ -88,6 +101,10 @@ func (p *Policy) matches(info ExecutionInfo) bool {
 // Payload seals or opens one payload of a workflow the policy claims. See
 // [messages.payload].
 func (p *Policy) Payload(payload Payload) error {
+	if payload.Memo && p.UserMemo && !p.ServerMemo[payload.MemoKey] {
+		return visitWhole(payload)
+	}
+
 	if p.Messages == nil {
 		return leaveAsIs(payload)
 	}
@@ -102,5 +119,22 @@ func leaveAsIs(p Payload) error {
 		return nil
 	}
 
-	return p.Visit(&common.Payloads{Payloads: []*common.Payload{p.Payload}})
+	return visitWhole(p)
+}
+
+// visitWhole seals or opens p's payload whole, in place. A visitor hands back
+// new payloads rather than changing the ones it is given, so the result is
+// copied over the payload.
+func visitWhole(p Payload) error {
+	ps := &common.Payloads{Payloads: []*common.Payload{p.Payload}}
+	if err := p.Visit(ps); err != nil {
+		return err
+	}
+
+	if out := ps.GetPayloads()[0]; out != p.Payload {
+		proto.Reset(p.Payload)
+		proto.Merge(p.Payload, out)
+	}
+
+	return nil
 }

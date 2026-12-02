@@ -1,10 +1,12 @@
 package syswf
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
+	"go.temporal.io/api/proxy"
 	"go.temporal.io/server/common/payload"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -31,7 +33,7 @@ func TestPolicies(t *testing.T) {
 // visits counts the payloads a policy hands to the encryptor to seal or open.
 type visits struct{ n int }
 
-func (v *visits) visit(*common.Payloads) error {
+func (v *visits) visit(proto.Message) error {
 	v.n++
 	return nil
 }
@@ -153,7 +155,7 @@ func requireOnlyUserDataChanges(t *testing.T, p *Policy, name string, m proto.Me
 
 			for _, side := range []proto.Message{before, after} {
 				for _, data := range msg.userData(side) {
-					if data != nil {
+					if data != nil && data.ProtoReflect().IsValid() {
 						proto.Reset(data)
 					}
 				}
@@ -164,10 +166,14 @@ func requireOnlyUserDataChanges(t *testing.T, p *Policy, name string, m proto.Me
 }
 
 // mark is a Visit that stamps every payload it reaches, standing in for sealing.
-func mark(ps *common.Payloads) error {
-	for _, p := range ps.GetPayloads() {
-		p.Data = append([]byte("S:"), p.GetData()...)
-	}
-
-	return nil
+func mark(m proto.Message) error {
+	return proxy.VisitPayloads(context.Background(), m, proxy.VisitPayloadsOptions{
+		Visitor: func(_ *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
+			out := make([]*common.Payload, len(ps))
+			for i, p := range ps {
+				out[i] = &common.Payload{Metadata: p.GetMetadata(), Data: append([]byte("S:"), p.GetData()...)}
+			}
+			return out, nil
+		},
+	})
 }

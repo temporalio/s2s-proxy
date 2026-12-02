@@ -54,6 +54,10 @@ var scheduler = &Policy{
 - `Namespace`, optional, limits it to one namespace ID.
 - `Messages` is every message type its payloads may hold, and what to seal in each. Nil leaves every
   payload as it is. A payload naming a type not listed is an error.
+- `UserMemo`, optional, says the workflow's memo is the user's: every entry is sealed whole, except
+  those in `ServerMemo`, which the server reads and which are handled like any other payload. The
+  memo key comes from the generated visitor for a memo in a server-internal message, and from a
+  snapshot taken before the visit for a memo in a public one, whose entries are visited concurrently.
 
 ## Fail-closed controls
 
@@ -88,7 +92,11 @@ limits.
      `TestPolicies` checks that each policy is the one that claims its own prefix.
 3. **Fill in the messages.**
    - Messages with pass-through user data: a `messages{...}` map, as in `wf_scheduler.go`. Each entry
-     has `new` and a `userData` function returning the pass-through parts to seal.
+     has `new` and a `userData` function returning the pass-through parts to seal: public API
+     messages, such as a schedule action or a failure, every payload in which is sealed. Sealing a
+     payload never touches a failure's message or stack trace.
+   - A bare `temporal.api.common.v1.Payloads` is how the SDK stores a side effect's result, which the
+     worker decodes on replay. List it with no `userData`. User data never comes bare.
    - Messages with nothing to seal: `registeredMessages(names...)` with an explicit list, as in
      `wf_worker_deployment.go`. Never a package prefix.
    - A workflow with no proto messages at all: leave `Messages` nil, and say why in the comment.
@@ -191,20 +199,21 @@ or a new message has to update this section. Find a definition line with
 ### Scheduler
 
 Table `schedulerMessages` in `wf_scheduler.go`. A payload that holds any other type is an error.
+Its memo is the user's, apart from `ScheduleInfo`, so every other entry is sealed whole.
 
 | Message | What is sealed |
 |---|---|
-| [`temporal.server.api.schedule.v1.StartScheduleArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L88) | the schedule action input, and the last completion result |
-| [`temporal.server.api.schedule.v1.FullUpdateRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L95) | the schedule action input |
-| [`temporal.server.api.schedule.v1.StartWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L125) | the started workflow input |
-| [`temporal.server.api.schedule.v1.WatchWorkflowResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L115) | the workflow result |
+| [`temporal.server.api.schedule.v1.StartScheduleArgs`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L88) | the schedule action (input, memo, header, user metadata), the last completion result, and the continued failure's payloads |
+| [`temporal.server.api.schedule.v1.FullUpdateRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L95) | the schedule action (input, memo, header, user metadata) |
+| [`temporal.server.api.schedule.v1.StartWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L125) | every payload of the start request |
+| [`temporal.server.api.schedule.v1.WatchWorkflowResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L115) | the workflow result, or the failure's payloads |
 | [`temporal.server.api.schedule.v1.StartWorkflowResponse`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L131) | none |
 | [`temporal.server.api.schedule.v1.WatchWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L107) | none |
 | [`temporal.server.api.schedule.v1.CancelWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L136) | none |
 | [`temporal.server.api.schedule.v1.TerminateWorkflowRequest`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L144) | none |
 | [`temporal.api.schedule.v1.SchedulePatch`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/schedule/v1/message.proto#L300) | none |
 | [`temporal.server.api.schedule.v1.NextTimeCache`](https://github.com/temporalio/temporal/blob/v1.32.0/proto/internal/temporal/server/api/schedule/v1/message.proto#L152) | none. The scheduler caches its next fire times in a marker |
-| [`temporal.api.common.v1.Payloads`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/common/v1/message.proto#L26) | the payloads, a workflow result or the last completion result |
+| [`temporal.api.common.v1.Payloads`](https://github.com/temporalio/api/blob/v1.63.5/temporal/api/common/v1/message.proto#L26) | none. The SDK stores side effect results this way, such as the scheduler's tweakables, which its worker decodes on replay |
 
 ### Worker deployment
 
@@ -293,11 +302,10 @@ are, and any other workflow there is an error.
   against a dev server, 1.30). Start events are forgeable too. A forged `temporal-sys-worker-deployment`
   workflow has its payloads left unsealed. A forged unlisted `temporal-sys-` ID makes replication of
   that message fail.
-- **Failures are skipped for every policy.** The failure visitor leaves any matched workflow's
-  failures unsealed, because no policy has yet shown its worker never reads one. It is not table
-  driven.
-- **Scheduler seals the action input only.** The started workflow's memo and headers, and a failure's
-  details, are left as they are.
+- **Failure text is not sealed for any policy.** The failure visitor leaves a matched workflow's
+  failure messages and stack traces as they are. The scheduler reads a watched workflow's failure
+  message when a schedule pauses on failure. A failure's payloads, its details, are sealed where a
+  policy lists the failure as user data.
 - **Plain payloads pass.** A non-proto payload in a matched workflow is not checked.
 - **The system namespace policy has no message table.** It leaves everything in server workflows as is.
 - **Worker deployment version metadata** is user data in messages the policy leaves unsealed.

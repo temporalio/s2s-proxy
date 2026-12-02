@@ -211,6 +211,7 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 	})
 	e.SetCheck(c.check)
 	e.SetScope(c.namespaceScope)
+	e.SetMapKeyScope(memoKeyScope)
 
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
 		if mt.Descriptor().ParentFile().Package() == adminServicePackage {
@@ -376,6 +377,21 @@ func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDesc
 	}
 
 	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)\nctx = withWorkflowID(ctx, %s)", v, getter, workflowID)
+}
+
+// memoKeyScope returns the code that puts the key of a memo entry on ctx, for
+// memo maps of payloads, or nothing for any other map. A system workflow's memo
+// mixes entries the server reads with the user's own, and the key is what tells
+// them apart.
+func memoKeyScope(key string, fd protoreflect.FieldDescriptor) string {
+	if fd.Name() != "memo" || fd.MapKey().Kind() != protoreflect.StringKind {
+		return ""
+	}
+	if v := fd.MapValue().Message(); v == nil || v.FullName() != payloadMessage {
+		return ""
+	}
+
+	return fmt.Sprintf("ctx := withMemoKey(ctx, %s)", key)
 }
 
 func (c *payloadClassifier) matchField(vt VisitType, table map[protoreflect.FullName]bool) bool {

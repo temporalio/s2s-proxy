@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/api/common/v1"
 	"go.temporal.io/server/common/primitives"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestFor(t *testing.T) {
@@ -33,4 +35,18 @@ func TestFor(t *testing.T) {
 			require.Equal(t, tc.want, got.Name)
 		})
 	}
+}
+
+// Sealing or opening a payload whole changes the payload itself, though the
+// encryptor's visitor hands back a new one rather than changing it.
+func TestVisitWholeChangesThePayload(t *testing.T) {
+	replace := func(m proto.Message) error {
+		ps := m.(*common.Payloads)
+		ps.Payloads[0] = &common.Payload{Data: []byte("opened")}
+		return nil
+	}
+
+	sealed := &common.Payload{Data: []byte("sealed")}
+	require.NoError(t, leaveAsIs(Payload{Open: true, Payload: sealed, Visit: replace}))
+	require.Equal(t, "opened", string(sealed.GetData()))
 }

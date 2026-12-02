@@ -3,7 +3,6 @@ package syswf
 import (
 	"fmt"
 
-	"go.temporal.io/api/common/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -24,10 +23,10 @@ type (
 	// message is a message type a system workflow's payload may hold.
 	message struct {
 		new func() proto.Message
-		// userData returns the parts of a message that hold user data, which are
-		// sealed. A message with none leaves it nil, and its payload is left as
-		// it is.
-		userData func(proto.Message) []*common.Payloads
+		// userData returns the parts of a message that hold user data: public API
+		// messages, every payload in which is sealed. A message with none leaves
+		// it nil, and its payload is left as it is.
+		userData func(proto.Message) []proto.Message
 	}
 )
 
@@ -87,7 +86,7 @@ func (known messages) payload(p Payload) error {
 	}
 
 	for _, data := range msg.userData(m) {
-		if data == nil {
+		if data == nil || !data.ProtoReflect().IsValid() {
 			continue
 		}
 		if err := p.Visit(data); err != nil {

@@ -1310,3 +1310,85 @@ func TestAdminEncryptorRecognisesSystemWorkflowInRawHistory(t *testing.T) {
 		})
 	}
 }
+
+// schedulerMemo is a scheduler's memo: ScheduleInfo, which the server reads, and
+// n entries of the user's.
+func schedulerMemo(n int) map[string]*common.Payload {
+	memo := map[string]*common.Payload{
+		"ScheduleInfo": {Metadata: map[string][]byte{"encoding": []byte("binary/plain")}, Data: []byte("list info")},
+	}
+	for i := range n {
+		memo[fmt.Sprintf("user-%d", i)] = payloads(fmt.Sprintf("secret %d", i)).GetPayloads()[0]
+	}
+
+	return memo
+}
+
+// requireSchedulerMemo requires ScheduleInfo readable, and every user entry
+// sealed, or opened back to what it was.
+func requireSchedulerMemo(t *testing.T, memo map[string]*common.Payload, sealed bool) {
+	t.Helper()
+
+	require.Equal(t, "list info", string(memo["ScheduleInfo"].GetData()))
+	for key, p := range memo {
+		if key == "ScheduleInfo" {
+			continue
+		}
+		require.Equal(t, sealed, isSealed(p), key)
+		if !sealed {
+			require.Contains(t, string(p.GetData()), "secret", key)
+		}
+	}
+}
+
+func TestAdminEncryptorSealsSchedulerUserMemoInHistory(t *testing.T) {
+	// Many entries, visited at once and written back into the map, which telling
+	// them apart must not read meanwhile. Run with -race.
+	blob, err := serializer.SerializeEvents([]*history.HistoryEvent{{
+		EventId:   1,
+		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+		Attributes: &history.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+			WorkflowExecutionStartedEventAttributes: &history.WorkflowExecutionStartedEventAttributes{
+				Memo: &common.Memo{Fields: schedulerMemo(64)},
+			},
+		},
+	}})
+	require.NoError(t, err)
+	reply := dlqReply(&replication.ReplicationTask{Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+		HistoryTaskAttributes: &replication.HistoryTaskAttributes{NamespaceId: "ns-id", WorkflowId: "temporal-sys-scheduler:s", Events: blob},
+	}})
+	memoIn := func() map[string]*common.Payload {
+		events, err := serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+		require.NoError(t, err)
+		return events[0].GetWorkflowExecutionStartedEventAttributes().GetMemo().GetFields()
+	}
+
+	seal := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+	require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	requireSchedulerMemo(t, memoIn(), true)
+
+	open := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+	require.NoError(t, adminCall(t, open.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	requireSchedulerMemo(t, memoIn(), false)
+}
+
+func TestAdminEncryptorSealsSchedulerUserMemoInMutableState(t *testing.T) {
+	reply := &adminservice.DescribeMutableStateResponse{
+		DatabaseMutableState: &persistence.WorkflowMutableState{
+			ExecutionInfo: &persistence.WorkflowExecutionInfo{
+				NamespaceId: "ns-id",
+				WorkflowId:  "temporal-sys-scheduler:s",
+				Memo:        schedulerMemo(3),
+			},
+		},
+	}
+	memoIn := func() map[string]*common.Payload { return reply.GetDatabaseMutableState().GetExecutionInfo().GetMemo() }
+
+	seal := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+	require.NoError(t, adminCall(t, seal.Unary, &adminservice.DescribeMutableStateRequest{}, reply, func() error { return nil }))
+	requireSchedulerMemo(t, memoIn(), true)
+
+	open := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+	require.NoError(t, adminCall(t, open.Unary, &adminservice.DescribeMutableStateRequest{}, reply, func() error { return nil }))
+	requireSchedulerMemo(t, memoIn(), false)
+}
