@@ -24,8 +24,8 @@ var scheduler = &Policy{
 
 - `Prefix` is the start of the workflow IDs it claims. `Name` labels it in errors, logs and the metric.
 - `Messages` is every proto message its payloads may hold. Each is decoded, and **every payload and failure
-  in it is sealed**, found by walking its descriptor. A message not listed is an error. A message entry may list
-  `readable` field paths for what its worker decodes inside it.
+  in it is sealed**, found by walking its descriptor. A message not listed is an error. A message entry sets
+  `readable` when its worker decodes the whole message, so none of it is sealed.
 - `Readable` is every position outside those messages whose payloads stay readable, with what reads it. It names
   the parent message and, for a map such as a memo, the key.
 - `Opaque` lists the `bytes` fields that hold no customer data, each with why. The walk cannot look inside one.
@@ -120,7 +120,7 @@ the full cause (`visitErrorObserver`, throttled to one line per second), and cou
 |---|---|---|
 | `no encryption policy for system workflow "<id>" in namespace "<ns>"` | A `temporal-sys-` workflow nothing claims | Check whether it is a real server workflow. If so, add a policy. If a user started it, see Known limits |
 | `no encryption policy for workflow "<id>" in the system namespace` | An unprefixed workflow in the system namespace | Find what created it. Add a policy if it is the server's |
-| `<policy> payload: unknown message type "<name>"` | The server started using a message the table does not list | Decide whether its worker decodes it. Add it with its readable paths, and a test, and release |
+| `<policy> payload: unknown message type "<name>"` | The server started using a message the table does not list | Decide whether its worker decodes it. Add it, with `readable` only if the worker decodes it, and a test, and release |
 | `<policy> payload: decode "<name>": ...` | The proxy's compiled protos are older than the server's, or the payload is corrupt | Update the server module the proxy builds against. Do not relax decoding |
 | `... holds bytes ... no policy says it holds none` | A message carries a `bytes` field nobody classified | Decide whether it can hold customer data. If not, list it in `Opaque` with why |
 | `sealing left N payload(s) readable` | The policy's own check failed | A bug. Nothing was sent. Reproduce with the logged workflow ID |
