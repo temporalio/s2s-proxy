@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/temporalio/s2s-proxy/config"
+	"github.com/temporalio/s2s-proxy/interceptor/syswf"
 )
 
 type (
@@ -98,6 +99,8 @@ type (
 		// failureDetails visits the failures in a gRPC error's details. Nil when
 		// failures is.
 		failureDetails grpc.UnaryClientInterceptor
+		// runs is shared with the other direction.
+		runs *syswf.Runs
 	}
 )
 
@@ -115,13 +118,16 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		return nil, errors.New("proxy: failure encoding requires encryption")
 	}
 
+	// Both directions share what they learn of how runs started.
+	runs := syswf.NewRuns()
+
 	var seal, open *adminVisit
 	if cfg.Vault != nil {
 		bind := namespaceBinder(cfg.Namespaces, cfg.Label, cfg.StrictNamespaces, cfg.NamespaceObserver)
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
 		var err error
-		if open, err = newAdminVisit(visitPayloads(enc, codec.Chain.Decode), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		if open, err = newAdminVisit(systemPayloads(visitPayloads(enc, codec.Chain.Decode), true, runs), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -132,9 +138,15 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 			}
 
 			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(skipSystemPayloads(visitPayloads(enc, sealFn)), skipSystemFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			if seal, err = newAdminVisit(systemPayloads(visitPayloads(enc, sealFn), false, runs), systemFailures(encode, runs), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	for _, v := range []*adminVisit{seal, open} {
+		if v != nil {
+			v.runs = runs
 		}
 	}
 
@@ -368,6 +380,7 @@ func (v *adminVisit) visit(ctx context.Context, m any) error {
 		FailureOptions: v.failures,
 		FailuresAfter:  v.failuresAfter,
 		Opaque:         v.opaque,
+		Runs:           v.runs,
 	})
 }
 
@@ -456,47 +469,63 @@ func namespaceBinder(names NamespaceResolver, label func(string) string, strict 
 	}
 }
 
-// skipSystemPayloads returns a copy of opts that leaves payloads of system
-// executions as they are. See skipsSealing.
-func skipSystemPayloads(opts *proxy.VisitPayloadsOptions) *proxy.VisitPayloadsOptions {
+// systemPayloads returns a copy of opts that leaves the payloads of system
+// executions to their policy. See [syswf.For]. The policy seals what it means
+// to seal, through opts as they were.
+func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, runs *syswf.Runs) *proxy.VisitPayloadsOptions {
 	if opts == nil {
 		return nil
 	}
 
-	skipping, visitor := *opts, opts.Visitor
-	skipping.Visitor = func(ctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
-		skip, err := skipsSealing(ctx)
+	wrapped, visitor := *opts, opts.Visitor
+	wrapped.Visitor = func(ctx *proxy.VisitPayloadsContext, ps []*common.Payload) ([]*common.Payload, error) {
+		policy, err := syswf.For(executionInfo(ctx, runs))
 		if err != nil {
 			return nil, markVisitError(err)
 		}
-		if skip {
-			return ps, nil
+		if policy == nil {
+			return visitor(ctx, ps)
 		}
 
-		return visitor(ctx, ps)
+		out := make([]*common.Payload, len(ps))
+		for i, p := range ps {
+			out[i] = proto.Clone(p).(*common.Payload)
+			err := policy.Payload(syswf.Payload{
+				Open:    open,
+				Parent:  ctx.Parent,
+				Payload: out[i],
+				Visit:   func(m proto.Message) error { return markVisitError(proxy.VisitPayloads(ctx, m, *opts)) },
+			})
+			if err != nil {
+				return nil, markVisitError(err)
+			}
+		}
+
+		return out, nil
 	}
 
-	return &skipping
+	return &wrapped
 }
 
-// skipSystemFailures is skipSystemPayloads for failures.
-func skipSystemFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
+// systemFailures returns a copy of opts that leaves the failures of system
+// executions as they are when sealing. Opening still restores them.
+func systemFailures(opts *proxy.VisitFailuresOptions, runs *syswf.Runs) *proxy.VisitFailuresOptions {
 	if opts == nil {
 		return nil
 	}
 
-	skipping, visitor := *opts, opts.Visitor
-	skipping.Visitor = func(ctx *proxy.VisitFailuresContext, f *failure.Failure) error {
-		skip, err := skipsSealing(ctx)
+	wrapped, visitor := *opts, opts.Visitor
+	wrapped.Visitor = func(ctx *proxy.VisitFailuresContext, f *failure.Failure) error {
+		policy, err := syswf.For(executionInfo(ctx, runs))
 		if err != nil {
 			return markVisitError(err)
 		}
-		if skip {
+		if policy != nil {
 			return nil
 		}
 
 		return visitor(ctx, f)
 	}
 
-	return &skipping
+	return &wrapped
 }

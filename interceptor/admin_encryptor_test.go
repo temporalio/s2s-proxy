@@ -14,15 +14,22 @@ import (
 	"go.temporal.io/api/errordetails/v1"
 	"go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/history/v1"
+	schedulepb "go.temporal.io/api/schedule/v1"
+	"go.temporal.io/api/taskqueue/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/proxy/pkg/crypto"
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
+	schedspb "go.temporal.io/server/api/schedule/v1"
+	"go.temporal.io/server/common/payload"
 	"go.temporal.io/server/common/primitives"
+	"go.temporal.io/server/common/searchattribute/sadefs"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/temporalio/s2s-proxy/config"
@@ -1081,6 +1088,98 @@ func TestAdminEncryptorFailsOnUnknownSystemWorkflow(t *testing.T) {
 	task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-unknown:x"
 	reply := dlqReply(task)
 
+	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil })
+	require.Error(t, err)
+	_, ok := asVisitError(err)
+	require.True(t, ok)
+}
+
+func schedulerStartEvent(workflowType string, input *common.Payload) *history.HistoryEvent {
+	return &history.HistoryEvent{
+		EventId:   1,
+		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+		Attributes: &history.HistoryEvent_WorkflowExecutionStartedEventAttributes{WorkflowExecutionStartedEventAttributes: &history.WorkflowExecutionStartedEventAttributes{
+			WorkflowType: &common.WorkflowType{Name: workflowType},
+			TaskQueue:    &taskqueue.TaskQueue{Name: primitives.PerNSWorkerTaskQueue},
+			Input:        &common.Payloads{Payloads: []*common.Payload{input}},
+			SearchAttributes: &common.SearchAttributes{IndexedFields: map[string]*common.Payload{
+				sadefs.TemporalNamespaceDivision: payload.EncodeString("TemporalScheduler"),
+			}},
+		}},
+	}
+}
+
+func schedulerHistoryReply(t *testing.T, events ...*history.HistoryEvent) *adminservice.GetDLQReplicationMessagesResponse {
+	t.Helper()
+
+	blob, err := serializer.SerializeEvents(events)
+	require.NoError(t, err)
+
+	return dlqReply(&replication.ReplicationTask{Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+		HistoryTaskAttributes: &replication.HistoryTaskAttributes{
+			NamespaceId: "ns-id", WorkflowId: "temporal-sys-scheduler:s", RunId: "run", Events: blob,
+		},
+	}})
+}
+
+func scheduleArgsPayload(t *testing.T, secret string) *common.Payload {
+	t.Helper()
+
+	data, err := protojson.Marshal(&schedspb.StartScheduleArgs{
+		Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
+			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
+				WorkflowId: "target",
+				Input:      payloads(secret),
+			},
+		}}},
+		State: &schedspb.InternalState{ScheduleId: "s"},
+	})
+	require.NoError(t, err)
+
+	return &common.Payload{
+		Metadata: map[string][]byte{"encoding": []byte("json/protobuf"), "messageType": []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
+		Data:     data,
+	}
+}
+
+func scheduleArgsIn(t *testing.T, p *common.Payload) *schedspb.StartScheduleArgs {
+	t.Helper()
+
+	args := &schedspb.StartScheduleArgs{}
+	require.NoError(t, protojson.Unmarshal(p.GetData(), args))
+
+	return args
+}
+
+func TestAdminEncryptorSealsSchedulerUserDataOnly(t *testing.T) {
+	seal := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+	open := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+	start := scheduleArgsPayload(t, "secret")
+
+	reply := schedulerHistoryReply(t, schedulerStartEvent("temporal-sys-scheduler-workflow", start))
+	require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+
+	events, err := serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.NoError(t, err)
+	wire := events[0].GetWorkflowExecutionStartedEventAttributes().GetInput().GetPayloads()[0]
+	args := scheduleArgsIn(t, wire)
+	action := args.GetSchedule().GetAction().GetStartWorkflow()
+	require.Equal(t, 1, sealedCount(action.GetInput()), "the action's input is sealed")
+	require.NotContains(t, data(action.GetInput()), "secret")
+	require.Equal(t, "target", action.GetWorkflowId(), "the rest stays readable")
+	require.Equal(t, "s", args.GetState().GetScheduleId())
+
+	require.NoError(t, adminCall(t, open.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	events, err = serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.NoError(t, err)
+	back := scheduleArgsIn(t, events[0].GetWorkflowExecutionStartedEventAttributes().GetInput().GetPayloads()[0])
+	require.Equal(t, []string{"secret"}, data(back.GetSchedule().GetAction().GetStartWorkflow().GetInput()))
+}
+
+func TestAdminEncryptorRefusesSchedulerIDWithAnotherStart(t *testing.T) {
+	e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+	reply := schedulerHistoryReply(t, schedulerStartEvent("my-workflow", payloads("mine").GetPayloads()[0]))
 	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil })
 	require.Error(t, err)
 	_, ok := asVisitError(err)
