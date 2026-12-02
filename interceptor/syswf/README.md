@@ -154,6 +154,29 @@ type through two proxied clusters and confirm the peer replays it. Check the
 `enc_admin_visit_failures_total` was recorded. An error here is the table missing a message the
 server really sends, and a stuck workflow is a field sealed that the worker reads.
 
+## Every system workflow
+
+Enumerated from the server at the version in `go.mod` (`v1.32.0`) by reading the per-namespace worker
+components (`perNamespaceWorkerComponent` in `service/worker`) and the workflows the system worker
+registers. Rerun this when the server version changes.
+
+The system namespace (`temporal-system`) is local to a cluster (`IsGlobalNamespace: false` in
+`InitializeSystemNamespaces`), so its workflows are never replicated through the proxy. Only the
+workflows the system worker runs in **user namespaces** reach a policy in practice.
+
+| Workflow type | Workflow ID | Runs in | Replicated | Policy |
+|---|---|---|---|---|
+| `temporal-sys-scheduler-workflow` | `temporal-sys-scheduler:<schedule ID>` | user namespace | yes | scheduler |
+| `temporal-sys-dummy-workflow` (schedule sentinel) | `temporal-sys-scheduler:<schedule ID>` | user namespace | yes | scheduler (it holds no payloads) |
+| `temporal-sys-worker-deployment-workflow` | `temporal-sys-worker-deployment...` | user namespace | yes | worker deployment |
+| `temporal-sys-worker-deployment-version-workflow` | `temporal-sys-worker-deployment-version...` | user namespace | yes | worker deployment |
+| `temporal-sys-batch-workflow`, `temporal-sys-batch-workflow-protobuf` | the caller's job ID | user namespace | yes | none. Sealed whole. See Known limits |
+| Scanners: `tq`, `history`, `executions`, `build-id-scavenger`, three `schedule-invariants` | fixed `temporal-sys-...` IDs | system namespace | no | system workflow namespace |
+| Delete namespace, delete executions, reclaim namespace resources, add search attributes, DLQ, parent close policy, migration | not checked | system namespace | no | system workflow namespace |
+
+Schedules and batches that use the CHASM engine are not workflows. Their state is opaque to the proxy
+and handled by the existing opaque data controls.
+
 ## Message types
 
 Every message type a policy accepts is listed here with a link to its definition, pinned to the
@@ -273,5 +296,8 @@ are, and any other workflow there is an error.
 - **Plain payloads pass.** A non-proto payload in a matched workflow is not checked.
 - **The system namespace policy has no message table.** It leaves everything in server workflows as is.
 - **Worker deployment version metadata** is user data in messages the policy leaves unsealed.
-- **Batch is not handled.** Its workflow IDs are chosen by the caller, so it is sealed whole.
+- **Batch is not handled.** Its workflow IDs are chosen by the caller, so no prefix matches it and it
+  is sealed whole. Its worker decodes its input, so a batch that is still running when the standby
+  cluster takes over cannot be read there. Matching it would need the start event, which is the
+  run tracking that was tried and removed.
 - **No configuration.** Policies apply whenever encryption is on.
