@@ -219,8 +219,8 @@ type systemPayload func(vctx *proxy.VisitPayloadsContext, inner AdminVisitOption
 // context, once per call, and hands each payload of a system run to system
 // instead of the plain visitor. Payloads with no run on the context, and those
 // of customer runs, get the plain visitor, and so do a system run's memo
-// values under keys the server does not own on that run. With no runs, opts
-// comes back as it is.
+// values under keys the server does not own on that run and the encoded
+// attributes of its failures. With no runs, opts comes back as it is.
 //
 // failures, nil when this direction does no failure work, and failuresAfter
 // are the direction's failure visit, which the customer failures nested in a
@@ -261,7 +261,7 @@ func systemRuns(opts *proxy.VisitPayloadsOptions, failures *proxy.VisitFailuresO
 
 		out := make([]*common.Payload, len(ps))
 		for i, p := range ps {
-			if customerMemo(vctx, p) {
+			if customerMemo(vctx, p) || failureText(vctx, p) {
 				out[i], err = visitOne(opts, vctx, p)
 			} else {
 				out[i], err = system(vctx, inner, p)
@@ -345,6 +345,16 @@ func customerMemo(vctx *proxy.VisitPayloadsContext, p *common.Payload) bool {
 	run, _ := runFrom(vctx)
 
 	return !serverMemoKey(run.WorkflowID, key)
+}
+
+// failureText reports whether p is the encoded attributes of the failure on
+// vctx. They hold the failure's message and stack trace, whether encodeFailure
+// or an SDK put them there, so a system run's are sealed and opened like a
+// customer run's: left readable they would carry the text across.
+func failureText(vctx *proxy.VisitPayloadsContext, p *common.Payload) bool {
+	f, ok := vctx.Parent.(*failure.Failure)
+
+	return ok && f.GetEncodedAttributes() == p
 }
 
 // visitOne runs opts' visitor over p alone.

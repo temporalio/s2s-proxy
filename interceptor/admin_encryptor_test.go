@@ -1711,6 +1711,49 @@ func TestAdminEncryptorSealsFailuresNestedInSystemPayloads(t *testing.T) {
 	require.True(t, proto.Equal(want, restored), "got %v", restored)
 }
 
+// failedHistoryTask is a history task of run whose one event is an activity
+// task failed event carrying f.
+func failedHistoryTask(t *testing.T, run string, f *failure.Failure) *replication.ReplicationTask {
+	t.Helper()
+
+	task := historyTask(t, run, nil)
+	task.GetHistoryTaskAttributes().Events = failedEventBlob(t, f)
+
+	return task
+}
+
+// A system run's own failure, top level in its history, is encoded and sealed
+// like a customer run's when failures are sealed: its encoded attributes hold
+// the text, so they are not the system run's to leave readable. It is
+// restored on the way back in.
+func TestAdminEncryptorSealsSystemRunFailures(t *testing.T) {
+	want := appFailure("secret message", "secret stack")
+	v := realVault(t, crypto.BindingPermissive)
+
+	sealCfg := reverseConfig(v)
+	sealCfg.EncodeFailures = true
+	sealCfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+	sealer := requireAdminEncryptor(t, sealCfg)
+	cs := openStream(t, sealer, &fakeClientStream{ctx: t.Context(), err: io.EOF,
+		recv: []*adminservice.StreamWorkflowReplicationMessagesResponse{streamMessages(
+			failedHistoryTask(t, "run-a", proto.Clone(want).(*failure.Failure)),
+		)}})
+	onWire := new(adminservice.StreamWorkflowReplicationMessagesResponse)
+	require.NoError(t, cs.RecvMsg(onWire))
+	requireFailureSealed(t, failureInBlob(t, onWire.GetMessages().GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents()))
+
+	openCfg := adminConfig(v)
+	openCfg.Runs = &fakeRuns{system: map[string]bool{"run-a": true}}
+	opener := requireAdminEncryptor(t, openCfg)
+	cs = openStream(t, opener, &fakeClientStream{ctx: t.Context(), err: io.EOF,
+		recv: []*adminservice.StreamWorkflowReplicationMessagesResponse{onWire}})
+	got := new(adminservice.StreamWorkflowReplicationMessagesResponse)
+	require.NoError(t, cs.RecvMsg(got))
+
+	restored := failureInBlob(t, got.GetMessages().GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
+	require.True(t, proto.Equal(want, restored), "got %v", restored)
+}
+
 // computeInput is the input of a worker deployment version run's compute
 // config update, whose provider and scaler details the server reads.
 func computeInput(t *testing.T) *common.Payloads {
