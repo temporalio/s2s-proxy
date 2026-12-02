@@ -83,7 +83,7 @@ func (o *fakeRunObserver) RunNotFound(ns string) {
 }
 
 func newTestRunKinds(nsNames map[string]string, d *fakeRunDescriber, obs interceptor.RunObserver) *runKinds {
-	return newRunKinds(newNamespaceNames(&fakeDescriber{names: nsNames}), d, 100, obs)
+	return newRunKinds(newNamespaceNames(&fakeDescriber{names: nsNames}), d, nil, 100, obs)
 }
 
 func TestSystemRunTemporalSystemNamespace(t *testing.T) {
@@ -166,7 +166,8 @@ func TestSystemRunIgnoresTypeAndID(t *testing.T) {
 
 func TestSystemRunHistoryWithoutStartIsAnError(t *testing.T) {
 	for name, resp := range map[string]*adminservice.GetWorkflowExecutionRawHistoryV2Response{
-		"no batches": {},
+		"no batches":                  {},
+		"started event without queue": describeResp(t, ""),
 		"first event is not the start": historyResp(t, &history.HistoryEvent{
 			EventId:   2,
 			EventType: enums.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
@@ -210,6 +211,49 @@ func TestSystemRunNotFound(t *testing.T) {
 	// and must then be classified for what it is.
 	require.Equal(t, 2, d.calls(), "NotFound is not cached")
 	require.Equal(t, []string{"id", "id"}, obs.notFound, "observed on every lookup, by namespace ID")
+}
+
+func TestSystemRunSenderLookupOnlyClassifiesOpening(t *testing.T) {
+	local := &fakeRunDescriber{err: wireErr(serviceerror.NewNotFound("not applied locally"))}
+	sender := &fakeRunDescriber{resp: describeResp(t, "temporal-sys-per-ns-tq")}
+	names := newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}})
+	k := newRunKinds(names, local, sender, 100, &fakeRunObserver{})
+	ref := interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}
+
+	for range 2 {
+		system, err := k.SystemRun(t.Context(), ref, false)
+		require.NoError(t, err)
+		require.True(t, system)
+	}
+	require.Equal(t, 1, local.calls())
+	require.Equal(t, 1, sender.calls(), "the sender answer was cached for opening")
+	require.True(t, proto.Equal(local.asked[0], sender.asked[0]))
+	require.Equal(t, "r", sender.asked[0].GetExecution().GetRunId())
+	require.Equal(t, int32(1), sender.asked[0].GetMaximumPageSize())
+
+	system, err := k.SystemRun(t.Context(), ref, true)
+	require.NoError(t, err)
+	require.False(t, system, "the sender cannot influence sealing")
+	require.Equal(t, 2, local.calls())
+	require.Equal(t, 1, sender.calls(), "sealing only consulted local history")
+}
+
+func TestSystemRunSenderLookupFailureIsNotCached(t *testing.T) {
+	local := &fakeRunDescriber{err: wireErr(serviceerror.NewNotFound("not applied locally"))}
+	sender := &fakeRunDescriber{err: wireErr(serviceerror.NewNotFound("not on the sender"))}
+	names := newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}})
+	k := newRunKinds(names, local, sender, 100, &fakeRunObserver{})
+	ref := interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}
+
+	_, err := k.SystemRun(t.Context(), ref, false)
+	require.ErrorContains(t, err, "failed to read sender history")
+	require.Equal(t, codes.NotFound, status.Code(err))
+
+	sender.err, sender.resp = nil, describeResp(t, "orders")
+	system, err := k.SystemRun(t.Context(), ref, false)
+	require.NoError(t, err)
+	require.False(t, system)
+	require.Equal(t, 2, sender.calls())
 }
 
 func TestSystemRunLookupError(t *testing.T) {
@@ -306,7 +350,7 @@ func TestSystemRunKeysDoNotCollide(t *testing.T) {
 		"a/b|c": "temporal-sys-per-ns-tq",
 		"a|b/c": "orders",
 	}}
-	k := newRunKinds(newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}}), d, 100, &fakeRunObserver{})
+	k := newRunKinds(newNamespaceNames(&fakeDescriber{names: map[string]string{"id": "ns"}}), d, nil, 100, &fakeRunObserver{})
 
 	ok, err := k.SystemRun(t.Context(), interceptor.RunRef{NamespaceID: "id", WorkflowID: "a/b", RunID: "c"}, true)
 	require.NoError(t, err)
@@ -365,7 +409,7 @@ func TestSystemRunWireNotFound(t *testing.T) {
 func unresolvableRunKinds(d *fakeRunDescriber) (*runKinds, *fakeDescriber) {
 	ns := &fakeDescriber{err: errors.New("namespace lookup must not happen")}
 
-	return newRunKinds(newNamespaceNames(ns), d, 100, &fakeRunObserver{}), ns
+	return newRunKinds(newNamespaceNames(ns), d, nil, 100, &fakeRunObserver{}), ns
 }
 
 func TestSystemRunCarriedTaskQueueNeedsNoResolution(t *testing.T) {
@@ -418,7 +462,7 @@ func TestSystemRunMissingNamespaceIsNotASystemRun(t *testing.T) {
 	} {
 		d := &fakeRunDescriber{}
 		obs := &fakeRunObserver{}
-		k := newRunKinds(newNamespaceNames(&fakeDescriber{err: nsErr}), d, 100, obs)
+		k := newRunKinds(newNamespaceNames(&fakeDescriber{err: nsErr}), d, nil, 100, obs)
 		ref := interceptor.RunRef{NamespaceID: "gone", WorkflowID: "w", RunID: "r"}
 
 		for range 2 {
@@ -435,7 +479,7 @@ func TestSystemRunMissingNamespaceIsNotASystemRun(t *testing.T) {
 func TestSystemRunNamespaceResolutionFailureIsAnError(t *testing.T) {
 	d := &fakeRunDescriber{}
 	obs := &fakeRunObserver{}
-	k := newRunKinds(newNamespaceNames(&fakeDescriber{err: context.DeadlineExceeded}), d, 100, obs)
+	k := newRunKinds(newNamespaceNames(&fakeDescriber{err: context.DeadlineExceeded}), d, nil, 100, obs)
 
 	_, err := k.SystemRun(t.Context(), interceptor.RunRef{NamespaceID: "id", WorkflowID: "w", RunID: "r"}, true)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -663,7 +707,7 @@ func TestRunKindsCheckFailsOnlyWhenRefused(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ns := &fakeDescriber{names: map[string]string{primitives.SystemNamespaceID: systemNamespaceName}, err: tt.nsErr}
 			d := &fakeRunDescriber{err: tt.historyErr}
-			k := newRunKinds(newNamespaceNames(ns), d, 100, &fakeRunObserver{})
+			k := newRunKinds(newNamespaceNames(ns), d, nil, 100, &fakeRunObserver{})
 
 			err := k.check(t.Context(), log.NewTestLogger())
 			if tt.wantErr == "" {

@@ -89,7 +89,7 @@ var (
 	EncryptionAdminVisitFailures   = DefaultCounterVec("enc_admin_visit_failures_total", "Total admin calls and streams failed because a message could not be sealed or opened, whatever the cause, labeled by method", "method")
 	EncryptionSystemPassed         = DefaultCounterVec("enc_system_payloads_passthrough_total", "Total payloads of Temporal system workflow runs sent to the peer unsealed, labeled by namespace ID", "namespace_id")
 	EncryptionSystemSealed         = DefaultCounterVec("enc_system_payloads_sealed_total", "Total payloads of Temporal system workflow runs sealed whole because the proxy does not list them as readable or cannot decode them, labeled by namespace ID and reason", "namespace_id", "reason")
-	EncryptionRunNotFound          = DefaultCounterVec("enc_run_not_found_total", "Total workflow runs the local cluster did not know when classifying them, sealed as non-system runs, labeled by namespace ID", "namespace_id")
+	EncryptionRunNotFound          = DefaultCounterVec("enc_run_not_found_total", "Total workflow runs the local cluster did not know when classifying them, labeled by namespace ID", "namespace_id")
 	EncryptionRunClassifyFailures  = DefaultCounterVec("enc_run_classify_failures_total", "Total workflow runs that could not be classified as system or not, failing their message, labeled by namespace ID", "namespace_id")
 	EncryptionNestedOpenSkipped    = DefaultCounterVec("enc_nested_open_skipped_total", "Total payloads of Temporal system workflow runs passed to the local cluster without opening what is nested inside, because the proxy could not decode them, labeled by reason", "reason")
 

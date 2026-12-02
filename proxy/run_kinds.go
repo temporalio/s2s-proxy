@@ -44,19 +44,19 @@ type (
 	// decision uses the run's task queue (or its namespace being
 	// temporal-system), never its workflow type or ID, which a user can choose.
 	// The task queue comes from the visited message when it carried one, and
-	// otherwise from the local cluster.
+	// otherwise from local history. On the opening side, a missing local run
+	// falls back to the sending cluster's history.
 	//
 	// Answers are cached by direction. A local lookup is trusted both ways, so
 	// it is cached for both. An answer decided from a carried queue is cached
-	// only for the direction that carried it: a queue in a message being
-	// opened came from the peer, which could forge a system queue for a local
-	// customer run, and the seal side must never act on that. Not-found
-	// answers are not cached: a run or namespace missing now can be
-	// replicated in later, after a failback. Lookup failures are not cached
-	// either.
+	// only for the direction that carried it. Answers from the sending
+	// cluster's history also stay on the opening side: the seal side must
+	// never act on a queue reported by the peer. Failed lookups are not
+	// cached, since a missing run or namespace may become available later.
 	runKinds struct {
 		names  *namespaceNames
-		client runDescriber
+		local  runDescriber
+		sender runDescriber
 		obs    interceptor.RunObserver
 		cache  *lru.Cache[runCacheKey, bool]
 		group  singleflight.Group
@@ -71,13 +71,13 @@ type (
 	}
 )
 
-func newRunKinds(names *namespaceNames, client runDescriber, size int, obs interceptor.RunObserver) *runKinds {
+func newRunKinds(names *namespaceNames, local, sender runDescriber, size int, obs interceptor.RunObserver) *runKinds {
 	cache, err := lru.New[runCacheKey, bool](size)
 	if err != nil {
 		panic(fmt.Sprintf("run kinds cache size %d: %v", size, err))
 	}
 
-	return &runKinds{names: names, client: client, obs: obs, cache: cache}
+	return &runKinds{names: names, local: local, sender: sender, obs: obs, cache: cache}
 }
 
 func (k *runKinds) SystemRun(ctx context.Context, r interceptor.RunRef, sealing bool) (bool, error) {
@@ -152,14 +152,14 @@ func (k *runKinds) addLocal(key runCacheKey, system bool) {
 	k.cache.Add(key, system)
 }
 
-// describe asks the local cluster for the run's task queue, the one its
-// started event names, and caches the answer. It keeps ctx's values but not
-// its cancellation.
+// describe reads the run's task queue from its started event and caches the
+// answer. A run arriving from the peer may not have been applied locally yet.
+// It keeps ctx's values but not its cancellation.
 func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.RunRef) (any, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runLookupTimeout)
 	defer cancel()
 
-	resp, err := k.client.GetWorkflowExecutionRawHistoryV2(ctx, &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+	req := &adminservice.GetWorkflowExecutionRawHistoryV2Request{
 		NamespaceId: r.NamespaceID,
 		Execution:   &common.WorkflowExecution{WorkflowId: r.WorkflowID, RunId: r.RunID},
 		// From the first event to the end of the current branch: an end
@@ -168,24 +168,41 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 		EndEventId: servercommon.EndEventID,
 		// The started event is in the first batch.
 		MaximumPageSize: 1,
-	})
-	if isNotFound(err) {
-		k.obs.RunNotFound(r.NamespaceID)
+	}
+	system, err := readRunKind(ctx, k.local, req)
+	if err == nil {
+		k.addLocal(key, system)
+		return system, nil
+	}
+	if !isNotFound(err) {
+		return false, fmt.Errorf("failed to read local history of run %q: %w", r.RunID, err)
+	}
 
+	k.obs.RunNotFound(r.NamespaceID)
+	if key.sealing {
 		return false, nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("failed to read the history of run %q: %w", r.RunID, err)
-	}
 
-	tq, err := startedTaskQueue(resp.GetHistoryBatches())
+	system, err = readRunKind(ctx, k.sender, req)
 	if err != nil {
-		return false, fmt.Errorf("failed to read the history of run %q: %w", r.RunID, err)
+		return false, fmt.Errorf("failed to read sender history of run %q: %w", r.RunID, err)
 	}
-	system := primitives.IsInternalPerNsTaskQueue(tq)
-	k.addLocal(key, system)
+	k.cache.Add(key, system)
 
 	return system, nil
+}
+
+func readRunKind(ctx context.Context, client runDescriber, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (bool, error) {
+	resp, err := client.GetWorkflowExecutionRawHistoryV2(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	tq, err := startedTaskQueue(resp.GetHistoryBatches())
+	if err != nil {
+		return false, err
+	}
+
+	return primitives.IsInternalPerNsTaskQueue(tq), nil
 }
 
 // check makes both calls a lookup takes, DescribeNamespace and
@@ -214,7 +231,7 @@ func (k *runKinds) check(ctx context.Context, logger log.Logger) error {
 
 	ctx, cancel := context.WithTimeout(ctx, runLookupTimeout)
 	defer cancel()
-	_, err = k.client.GetWorkflowExecutionRawHistoryV2(ctx, &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+	_, err = k.local.GetWorkflowExecutionRawHistoryV2(ctx, &adminservice.GetWorkflowExecutionRawHistoryV2Request{
 		NamespaceId: primitives.SystemNamespaceID,
 		Execution:   &common.WorkflowExecution{WorkflowId: "s2s-proxy-startup-check", RunId: "00000000-0000-0000-0000-000000000000"},
 		EndEventId:  servercommon.EndEventID,
@@ -267,7 +284,12 @@ func startedTaskQueue(batches []*common.DataBlob) (string, error) {
 		return "", fmt.Errorf("first event is %s, not the start", events[0].GetEventType())
 	}
 
-	return attrs.GetTaskQueue().GetName(), nil
+	queue := attrs.GetTaskQueue().GetName()
+	if queue == "" {
+		return "", errors.New("started event has no task queue")
+	}
+
+	return queue, nil
 }
 
 // String is the key singleflight shares calls by. NUL cannot appear in IDs.

@@ -23,12 +23,16 @@ import (
 	historypb "go.temporal.io/api/history/v1"
 	namespacepb "go.temporal.io/api/namespace/v1"
 	"go.temporal.io/api/operatorservice/v1"
+	schedulepb "go.temporal.io/api/schedule/v1"
 	taskqueuepb "go.temporal.io/api/taskqueue/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/proxy/pkg/codec"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/server/api/adminservice/v1"
 	persistencespb "go.temporal.io/server/api/persistence/v1"
 	replicationspb "go.temporal.io/server/api/replication/v1"
+	schedulespb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/client/history"
 	"go.temporal.io/server/common/api"
 	"go.temporal.io/server/common/log"
@@ -654,6 +658,7 @@ type recordingAdminService struct {
 	lastImport *adminservice.ImportWorkflowExecutionRequest
 	// describedNamespaces are the namespace IDs whose runs' histories were read.
 	describedNamespaces []string
+	history             func(*adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error)
 }
 
 // GetWorkflowExecutionRawHistoryV2 says every run started on an ordinary task
@@ -662,7 +667,11 @@ type recordingAdminService struct {
 func (s *recordingAdminService) GetWorkflowExecutionRawHistoryV2(_ context.Context, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
 	s.mu.Lock()
 	s.describedNamespaces = append(s.describedNamespaces, req.GetNamespaceId())
+	history := s.history
 	s.mu.Unlock()
+	if history != nil {
+		return history(req)
+	}
 
 	blob, err := serialization.NewSerializer().SerializeEvents([]*historypb.HistoryEvent{{
 		EventId:   1,
@@ -678,6 +687,12 @@ func (s *recordingAdminService) GetWorkflowExecutionRawHistoryV2(_ context.Conte
 	}
 
 	return &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*commonpb.DataBlob{blob}}, nil
+}
+
+func (s *recordingAdminService) setHistory(handler func(*adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.history = handler
 }
 
 func (s *recordingAdminService) described() []string {
@@ -910,7 +925,7 @@ func TestClusterConnectionEncryptionDisabled(t *testing.T) {
 func TestNewEncryptorsAreNilWithoutKeys(t *testing.T) {
 	// No encryption block at all: nothing to seal or open with, and no reason to
 	// visit a single payload.
-	outbound, inbound, err := newEncryptors(t.Context(), config.EncryptionConfig{}, nil, nil, config.CredentialIdentityDefault, nil, log.NewTestLogger())
+	outbound, inbound, err := newEncryptors(t.Context(), config.EncryptionConfig{}, nil, nil, nil, config.CredentialIdentityDefault, nil, log.NewTestLogger())
 	require.NoError(t, err)
 	require.Equal(t, connEncryptors{}, outbound)
 	require.Equal(t, connEncryptors{}, inbound)
@@ -942,7 +957,7 @@ func TestEncryptorsClassifyRunsWithSystemWorkflows(t *testing.T) {
 				Default:          &config.KeyPolicy{URI: testEncryptionKeyURI, Duration: time.Hour},
 				NamespaceBinding: config.NamespaceBindingOff,
 			}
-			_, _, err := newEncryptors(t.Context(), cfg, nil, nil, config.CredentialIdentityDefault, nil, log.NewTestLogger())
+			_, _, err := newEncryptors(t.Context(), cfg, nil, nil, nil, config.CredentialIdentityDefault, nil, log.NewTestLogger())
 			require.NoError(t, err)
 
 			require.Len(t, got, 2)
@@ -995,7 +1010,7 @@ func TestNewEncryptorsChecksRunLookupsWithTheProxysOwnCredentials(t *testing.T) 
 				NamespaceBinding: config.NamespaceBindingOff,
 			}
 			local := &refusingConn{}
-			_, _, err := newEncryptors(t.Context(), cfg, nil, local, tt.identity, nil, log.NewTestLogger())
+			_, _, err := newEncryptors(t.Context(), cfg, nil, local, nil, tt.identity, nil, log.NewTestLogger())
 			if !tt.wantErr {
 				require.NoError(t, err)
 				require.Zero(t, local.calls.Load(), "nothing is checked")
@@ -1146,6 +1161,108 @@ func TestClusterConnectionEncryptsReplicationStreams(t *testing.T) {
 		require.Equal(t, codec.EncryptionEncoding, encodingOf(got))
 		require.NotContains(t, string(got.GetData()), "dlq")
 	})
+}
+
+func TestClusterConnectionOpensScheduleBatchUsingSenderHistory(t *testing.T) {
+	t.Run("replication stream", func(t *testing.T) {
+		testOpensScheduleBatchUsingSenderHistory(t, false)
+	})
+	t.Run("raw history resend", func(t *testing.T) {
+		testOpensScheduleBatchUsingSenderHistory(t, true)
+	})
+}
+
+func testOpensScheduleBatchUsingSenderHistory(t *testing.T, resend bool) {
+	t.Helper()
+	c := startEncryptingConnection(t, true, func(cfg *config.ClusterConnConfig) {
+		cfg.EncryptionConfig.SystemWorkflows = true
+	})
+	customerInput := c.sealedPayload(t, `"schedule input"`)
+	require.Equal(t, codec.EncryptionEncoding, encodingOf(customerInput))
+
+	// The new scheduler run has started on the sender, but the receiver
+	// has not applied its started event. Send a later batch with no queue.
+	c.localAdmin.setHistory(func(*adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+		return nil, status.Error(codes.NotFound, "run not applied locally")
+	})
+	dc := converter.GetDefaultDataConverter()
+	update, err := dc.ToPayload(&schedulespb.FullUpdateRequest{
+		Schedule: &schedulepb.Schedule{
+			Action: &schedulepb.ScheduleAction{
+				Action: &schedulepb.ScheduleAction_StartWorkflow{
+					StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
+						Input: &commonpb.Payloads{Payloads: []*commonpb.Payload{customerInput}},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	laterPage := historyResp(t, &historypb.HistoryEvent{
+		EventId:   5,
+		EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED,
+		Attributes: &historypb.HistoryEvent_WorkflowExecutionSignaledEventAttributes{
+			WorkflowExecutionSignaledEventAttributes: &historypb.WorkflowExecutionSignaledEventAttributes{
+				Input: &commonpb.Payloads{Payloads: []*commonpb.Payload{update}},
+			},
+		},
+	})
+	const workflowID, runID = "temporal-sys-scheduler:schedule", "new-run"
+	const resendStartEventID = 4
+	firstPage := describeResp(t, "temporal-sys-per-ns-tq")
+	c.remoteAdmin.setHistory(func(req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+		if req.GetStartEventId() == resendStartEventID {
+			return laterPage, nil
+		}
+		return firstPage, nil
+	})
+
+	var openedBatch *commonpb.DataBlob
+	if resend {
+		conn, err := grpc.NewClient(c.outbound, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		resp, err := adminservice.NewAdminServiceClient(conn).GetWorkflowExecutionRawHistoryV2(
+			t.Context(), &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+				NamespaceId:  testNamespaceID,
+				Execution:    &commonpb.WorkflowExecution{WorkflowId: workflowID, RunId: runID},
+				StartEventId: resendStartEventID,
+			})
+		require.NoError(t, err)
+		require.Len(t, resp.GetHistoryBatches(), 1)
+		openedBatch = resp.GetHistoryBatches()[0]
+		require.Equal(t, []string{testNamespaceID, testNamespaceID}, c.remoteAdmin.described(), "resend plus classification lookup")
+	} else {
+		c.remoteAdmin.setNext(replicationOf(&replicationspb.ReplicationTask{
+			Attributes: &replicationspb.ReplicationTask_HistoryTaskAttributes{
+				HistoryTaskAttributes: &replicationspb.HistoryTaskAttributes{
+					NamespaceId: testNamespaceID,
+					WorkflowId:  workflowID,
+					RunId:       runID,
+					Events:      laterPage.GetHistoryBatches()[0],
+				},
+			},
+		}))
+
+		resp, err := recvReplication(t, c.outbound)
+		require.NoError(t, err)
+		tasks := resp.GetMessages().GetReplicationTasks()
+		require.Len(t, tasks, 1)
+		openedBatch = tasks[0].GetHistoryTaskAttributes().GetEvents()
+		require.Equal(t, []string{testNamespaceID}, c.remoteAdmin.described(), "classification lookup")
+	}
+	events, err := serialization.NewSerializer().DeserializeEvents(openedBatch)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	got := events[0].GetWorkflowExecutionSignaledEventAttributes().GetInput().GetPayloads()
+	require.Len(t, got, 1)
+	opened := new(schedulespb.FullUpdateRequest)
+	require.NoError(t, dc.FromPayload(got[0], opened))
+	input := opened.GetSchedule().GetAction().GetStartWorkflow().GetInput().GetPayloads()
+	require.Len(t, input, 1)
+	require.True(t, proto.Equal(plainPayload(`"schedule input"`), input[0]), "the nested customer input was opened")
+	require.Equal(t, []string{testNamespaceID}, c.localAdmin.described())
 }
 
 func TestClusterConnectionEncryptsFailures(t *testing.T) {

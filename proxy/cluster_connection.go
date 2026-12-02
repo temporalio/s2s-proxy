@@ -188,7 +188,7 @@ func newClusterConnection(
 	}
 
 	cc.outboundClient.encryptors, cc.inboundClient.encryptors, err = newEncryptors(lifetime, connConfig.EncryptionConfig,
-		nsTranslations, cc.inboundClient.conn, connConfig.Local.CredentialIdentity(), extensions, cc.loggers.Get(LogClusterConnection))
+		nsTranslations, cc.inboundClient.conn, cc.outboundClient.conn, connConfig.Local.CredentialIdentity(), extensions, cc.loggers.Get(LogClusterConnection))
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +318,7 @@ func newEncryptors(
 	lifetime context.Context,
 	cfg config.EncryptionConfig,
 	nsTranslations collect.StaticBiMap[string, string],
-	local grpc.ClientConnInterface,
+	local, remote grpc.ClientConnInterface,
 	identity config.CredentialIdentity,
 	extensions extension.Connections,
 	logger log.Logger,
@@ -360,7 +360,10 @@ func newEncryptors(
 	runObserver := newRunObserver(logger)
 	var runs interceptor.RunClassifier
 	if cfg.SystemWorkflows {
-		kinds := newRunKinds(runNames, adminservice.NewAdminServiceClient(local), runKindsCacheSize, runObserver)
+		// Use the underlying peer connection: opening the raw-history response
+		// here would invoke the classifier that's waiting for it.
+		sender := adminservice.NewAdminServiceClient(remote)
+		kinds := newRunKinds(runNames, adminservice.NewAdminServiceClient(local), sender, runKindsCacheSize, runObserver)
 		// Only the proxy's own credentials, or none, can be checked now: by
 		// default the lookups carry the caller's, and there is no caller yet.
 		if identity != config.CredentialIdentityDefault {

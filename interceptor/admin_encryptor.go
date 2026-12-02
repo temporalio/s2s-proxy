@@ -108,9 +108,8 @@ type (
 	// RunObserver hears about run classification. SystemPassed is a system run's
 	// payload left unsealed, SystemSealed one sealed whole because the proxy
 	// does not list it as readable or cannot decode it, for reason,
-	// RunNotFound a run the local cluster does not know (treated as not a
-	// system run), ClassifyFailed a run that could not be
-	// classified, and NestedOpenSkipped a system run's payload passed on
+	// RunNotFound a run the local cluster does not know, ClassifyFailed a
+	// run that could not be classified, and NestedOpenSkipped a system run's payload passed on
 	// unopened because the proxy could not see inside it, for reason. ns is
 	// the run's namespace ID.
 	RunObserver interface {

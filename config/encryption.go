@@ -88,8 +88,11 @@ type (
 	// DescribeNamespace when a run's namespace has to be looked up. Both go to
 	// the local cluster with the credentials the proxy uses there, the same as
 	// namespace resolution, so with SystemWorkflows on those credentials must
-	// allow both; a lookup that fails fails the replication message carrying
-	// the run. When local.credentials.identity is "proxy" or "strip" the proxy
+	// allow both. When opening and a run is missing locally, the proxy asks
+	// the sending cluster for its first history batch. The peer connection
+	// must allow GetWorkflowExecutionRawHistoryV2. The sender's answer is
+	// cached only for opening. If the lookup fails, the replication message
+	// fails. When local.credentials.identity is "proxy" or "strip" the proxy
 	// checks this at startup and refuses to start if either call is denied.
 	// Under "default" the caller's credentials are forwarded, which do not exist
 	// at startup, so nothing is checked. CHASM (V2) schedules are not supported
