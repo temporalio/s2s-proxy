@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	s2scommon "github.com/temporalio/s2s-proxy/common"
+	"github.com/temporalio/s2s-proxy/interceptor/syswf"
 )
 
 // AdminVisitOptions configures a visit over an admin service message.
@@ -73,6 +74,24 @@ func withNamespaceID(ctx context.Context, id string) context.Context {
 func namespaceIDFrom(ctx context.Context) (string, bool) {
 	id, ok := ctx.Value(namespaceIDKey{}).(string)
 	return id, ok
+}
+
+// workflowIDKey is where the generated visitor leaves the workflow ID of the
+// part of an admin message being visited, alongside its namespace ID.
+type workflowIDKey struct{}
+
+// withWorkflowID returns ctx carrying id, the workflow ID the part of an admin
+// message about to be visited names, or "" when it names none.
+func withWorkflowID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, workflowIDKey{}, id)
+}
+
+// executionInfo is what ctx says about the execution being visited.
+func executionInfo(ctx context.Context) syswf.ExecutionInfo {
+	namespaceID, _ := namespaceIDFrom(ctx)
+	workflowID, _ := ctx.Value(workflowIDKey{}).(string)
+
+	return syswf.ExecutionInfo{NamespaceID: namespaceID, WorkflowID: workflowID}
 }
 
 // visitPayloadInPlace runs the payload visitor over p, a payload held directly by

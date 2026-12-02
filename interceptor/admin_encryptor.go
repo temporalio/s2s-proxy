@@ -120,8 +120,10 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		bind := namespaceBinder(cfg.Namespaces, cfg.Label, cfg.StrictNamespaces, cfg.NamespaceObserver)
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
+		restore := visitFailureOpts(restoreFailure)
+
 		var err error
-		if open, err = newAdminVisit(visitPayloads(enc, codec.Chain.Decode), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		if open, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, codec.Chain.Decode), restore, nil), restore, true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -131,8 +133,9 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 				encode = visitFailureOpts(encodeFailure)
 			}
 
-			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(visitPayloads(enc, sealFn), encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			sealed := alreadySealed(cfg.AlreadySealedEncodings)
+			sealFn := sealUnlessSealed(sealed)
+			if seal, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, sealFn), encode, sealed), systemWorkflowFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}
@@ -190,6 +193,11 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 				ctx = withNamespaceID(ctx, id)
 			}
 		}
+		// A reply such as raw history carries no execution of its own either, and a system workflow's
+		// payloads in it have to be recognised as the request's.
+		if id := requestedWorkflowID(request); id != "" {
+			ctx = withWorkflowID(ctx, id)
+		}
 
 		failed := func(err error) error {
 			visitErr, ok := asVisitError(err)
@@ -213,6 +221,22 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 
 		return failed(resp.visit(ctx, reply))
 	}
+}
+
+// requestedWorkflowID returns the workflow ID a request names in its execution, or "".
+func requestedWorkflowID(request any) string {
+	switch r := request.(type) {
+	case interface {
+		GetExecution() *common.WorkflowExecution
+	}:
+		return r.GetExecution().GetWorkflowId()
+	case interface {
+		GetWorkflowExecution() *common.WorkflowExecution
+	}:
+		return r.GetWorkflowExecution().GetWorkflowId()
+	}
+
+	return ""
 }
 
 // adminStream wraps each stream so SendMsg runs the request direction and

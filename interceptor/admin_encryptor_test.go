@@ -8,23 +8,30 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/errordetails/v1"
 	"go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/history/v1"
+	schedulepb "go.temporal.io/api/schedule/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/proxy/pkg/crypto"
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
+	schedspb "go.temporal.io/server/api/schedule/v1"
+	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/temporalio/s2s-proxy/config"
+	"github.com/temporalio/s2s-proxy/metrics"
 )
 
 // recordingObserver remembers what it was told, as "kind path".
@@ -1035,4 +1042,259 @@ func TestSurfaceUnwrapsAVisitError(t *testing.T) {
 
 	plain := errors.New("not ours")
 	require.Same(t, plain, surface(plain))
+}
+
+// Only the system namespace, which never replicates, is left alone. A system workflow in any other namespace
+// is sealed like any other unless a policy lists the position as one its worker reads.
+func TestAdminEncryptorSealsSystemWorkflowsByDefault(t *testing.T) {
+	task := func(namespaceID, workflowID string) *replication.ReplicationTask {
+		task := activityTaskIn(namespaceID, payloads("data"))
+		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
+		return task
+	}
+
+	for name, tc := range map[string]struct {
+		task   *replication.ReplicationTask
+		sealed int
+	}{
+		"ordinary":                  {task("ns-id", "wf-id"), 1},
+		"system workflow namespace": {task(primitives.SystemNamespaceID, "temporal-sys-tq-scanner"), 0},
+		"scheduler":                 {task("ns-id", "temporal-sys-scheduler:my-schedule"), 1},
+		"worker deployment":         {task("ns-id", "temporal-sys-worker-deployment:d"), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+			reply := dlqReply(tc.task)
+			require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+			require.Equal(t, tc.sealed, sealedCount(activityDetails(reply)))
+		})
+	}
+}
+
+func TestAdminEncryptorSystemWorkflowOpensPlainPayloads(t *testing.T) {
+	e := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+
+	task := activityTask(payloads("plain"))
+	task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-scheduler:s"
+	reply := dlqReply(task)
+	require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	require.Equal(t, []string{"plain"}, data(activityDetails(reply)))
+}
+
+func TestAdminEncryptorFailsOnUnknownSystemWorkflow(t *testing.T) {
+	e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+	task := activityTaskIn("ns-id", payloads("data"))
+	task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-unknown:x"
+	reply := dlqReply(task)
+
+	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil })
+	require.Error(t, err)
+	_, ok := asVisitError(err)
+	require.True(t, ok)
+}
+
+func scheduleArgsPayload(t *testing.T, secret string) *common.Payload {
+	t.Helper()
+
+	data, err := protojson.Marshal(&schedspb.StartScheduleArgs{
+		Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{Action: &schedulepb.ScheduleAction_StartWorkflow{
+			StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{WorkflowId: "target", Input: payloads(secret)},
+		}}},
+		State: &schedspb.InternalState{ScheduleId: "s"},
+	})
+	require.NoError(t, err)
+
+	return &common.Payload{
+		Metadata: map[string][]byte{"encoding": []byte("json/protobuf"), "messageType": []byte("temporal.server.api.schedule.v1.StartScheduleArgs")},
+		Data:     data,
+	}
+}
+
+func schedulerReply(workflowID string, details ...*common.Payload) *adminservice.GetDLQReplicationMessagesResponse {
+	task := activityTaskIn("ns-id", &common.Payloads{Payloads: details})
+	task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
+
+	return dlqReply(task)
+}
+
+func scheduleArgsIn(t *testing.T, p *common.Payload) *schedspb.StartScheduleArgs {
+	t.Helper()
+
+	args := &schedspb.StartScheduleArgs{}
+	require.NoError(t, protojson.Unmarshal(p.GetData(), args))
+
+	return args
+}
+
+func TestAdminEncryptorSealsSchedulerUserDataOnly(t *testing.T) {
+	seal := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+	open := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+
+	reply := schedulerReply("temporal-sys-scheduler:s", scheduleArgsPayload(t, "secret"))
+	require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+
+	args := scheduleArgsIn(t, activityDetails(reply).GetPayloads()[0])
+	action := args.GetSchedule().GetAction().GetStartWorkflow()
+	require.Equal(t, 1, sealedCount(action.GetInput()), "the action's input is sealed")
+	require.NotContains(t, data(action.GetInput()), "secret")
+	require.Equal(t, "target", action.GetWorkflowId(), "the rest stays readable")
+	require.Equal(t, "s", args.GetState().GetScheduleId())
+
+	require.NoError(t, adminCall(t, open.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	back := scheduleArgsIn(t, activityDetails(reply).GetPayloads()[0])
+	require.Equal(t, []string{"secret"}, data(back.GetSchedule().GetAction().GetStartWorkflow().GetInput()))
+}
+
+func TestAdminEncryptorRefusesUnknownSchedulerMessage(t *testing.T) {
+	e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+	unknown := &common.Payload{Metadata: map[string][]byte{"encoding": []byte("json/protobuf"), "messageType": []byte("some.Surprise")}, Data: []byte("{}")}
+	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, schedulerReply("temporal-sys-scheduler:s", unknown), func() error { return nil })
+	require.Error(t, err)
+	_, ok := asVisitError(err)
+	require.True(t, ok)
+}
+
+func TestAdminEncryptorCountsSystemWorkflowPayloads(t *testing.T) {
+	task := func(workflowID string) *replication.ReplicationTask {
+		task := activityTaskIn("ns-id", payloads("data"))
+		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
+		return task
+	}
+	count := func(direction string) float64 {
+		return testutil.ToFloat64(metrics.EncryptionSystemWorkflowPayloads.WithLabelValues("worker deployment", direction, "ns-id"))
+	}
+
+	t.Run("sealing and opening are counted apart, and an ordinary workflow is not counted", func(t *testing.T) {
+		sealed, opened := count("seal"), count("open")
+
+		seal := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+		require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
+		require.Greater(t, count("seal"), sealed)
+		require.Equal(t, opened, count("open"))
+
+		open := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
+		require.NoError(t, adminCall(t, open.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
+		require.Greater(t, count("open"), opened)
+
+		before := count("seal")
+		require.NoError(t, adminCall(t, seal.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("wf")), func() error { return nil }))
+		require.Equal(t, before, count("seal"))
+	})
+
+	t.Run("an unknown system workflow names its namespace in the error", func(t *testing.T) {
+		e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+		err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-unknown:x")), func() error { return nil })
+		require.Error(t, err)
+		visitErr, ok := asVisitError(err)
+		require.True(t, ok)
+		require.ErrorContains(t, visitErr.Unwrap(), `"temporal-sys-unknown:x" in namespace "ns-id"`)
+		require.NotContains(t, visitErr.GRPCStatus().Message(), "temporal-sys-unknown", "the peer is only told generically")
+	})
+}
+
+func TestAdminEncryptorSystemWorkflowFailuresAndOpaqueData(t *testing.T) {
+	t.Run("failures of a system workflow are sealed like any other", func(t *testing.T) {
+		cfg := reverseConfig(&fakeVault{})
+		cfg.EncodeFailures = true
+		e := requireAdminEncryptor(t, cfg)
+
+		task := failedActivityTask(appFailure("system message", "system stack"))
+		task.GetSyncActivityTaskAttributes().NamespaceId = "ns-id"
+		task.GetSyncActivityTaskAttributes().WorkflowId = "temporal-sys-worker-deployment:d"
+		reply := dlqReply(task)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+		requireFailureSealed(t, reply.GetReplicationTasks()[0].GetSyncActivityTaskAttributes().GetLastFailure())
+	})
+
+	t.Run("failures of an ordinary workflow still are", func(t *testing.T) {
+		cfg := reverseConfig(&fakeVault{})
+		cfg.EncodeFailures = true
+		e := requireAdminEncryptor(t, cfg)
+
+		task := failedActivityTask(appFailure("user message", "user stack"))
+		task.GetSyncActivityTaskAttributes().WorkflowId = "wf"
+		reply := dlqReply(task)
+
+		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+		requireFailureSealed(t, reply.GetReplicationTasks()[0].GetSyncActivityTaskAttributes().GetLastFailure())
+	})
+
+	t.Run("opaque data of a system workflow is still refused", func(t *testing.T) {
+		e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+		task := hsmTask("hsm-state")
+		task.GetSyncHsmAttributes().NamespaceId = primitives.SystemNamespaceID
+		task.GetSyncHsmAttributes().WorkflowId = "temporal-sys-worker-deployment:d"
+
+		err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task), func() error { return nil })
+		requireGenericVisitError(t, err, "allowOpaquePlaintext")
+	})
+}
+
+func TestAdminEncryptorFailsOnUnprefixedWorkflowInSystemNamespace(t *testing.T) {
+	e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+	task := activityTaskIn(primitives.SystemNamespaceID, payloads("data"))
+	task.GetSyncActivityTaskAttributes().WorkflowId = "wf-id"
+
+	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task), func() error { return nil })
+	require.Error(t, err)
+	_, ok := asVisitError(err)
+	require.True(t, ok)
+}
+
+// Raw history carries no workflow ID of its own, so the request's names whose events they are.
+func TestAdminEncryptorRecognisesSystemWorkflowInRawHistory(t *testing.T) {
+	marker := func(t *testing.T, details *common.Payloads) *adminservice.GetWorkflowExecutionRawHistoryV2Response {
+		t.Helper()
+
+		blob, err := serializer.SerializeEvents([]*history.HistoryEvent{{
+			EventId:   5,
+			EventType: enums.EVENT_TYPE_MARKER_RECORDED,
+			Attributes: &history.HistoryEvent_MarkerRecordedEventAttributes{
+				MarkerRecordedEventAttributes: &history.MarkerRecordedEventAttributes{
+					MarkerName: "MutableSideEffect",
+					Details:    map[string]*common.Payloads{"data": details},
+				},
+			},
+		}})
+		require.NoError(t, err)
+
+		return &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*common.DataBlob{blob}}
+	}
+
+	detailsOf := func(t *testing.T, reply *adminservice.GetWorkflowExecutionRawHistoryV2Response) *common.Payloads {
+		t.Helper()
+
+		events, err := serializer.DeserializeEvents(reply.GetHistoryBatches()[0])
+		require.NoError(t, err)
+
+		return events[0].GetMarkerRecordedEventAttributes().GetDetails()["data"]
+	}
+
+	for name, tc := range map[string]struct {
+		workflowID string
+		sealed     int
+	}{
+		"a system workflow's marker stays readable": {"temporal-sys-scheduler:s", 0},
+		"an ordinary workflow's is sealed":          {"wf", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+			req := &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+				NamespaceId: "ns-id",
+				Execution:   &common.WorkflowExecution{WorkflowId: tc.workflowID},
+			}
+			reply := marker(t, payloads("tweakables"))
+			require.NoError(t, adminCall(t, e.Unary, req, reply, func() error { return nil }))
+
+			require.Equal(t, tc.sealed, sealedCount(detailsOf(t, reply)))
+		})
+	}
 }

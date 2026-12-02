@@ -88,6 +88,10 @@ var (
 	EncryptionOpaqueRejected       = DefaultCounterVec("enc_opaque_rejected_total", "Total admin messages refused because they carried opaque data that cannot be sealed, labeled by kind", "kind")
 	EncryptionAdminVisitFailures   = DefaultCounterVec("enc_admin_visit_failures_total", "Total admin calls and streams failed because a message could not be sealed or opened, whatever the cause, labeled by method", "method")
 
+	// EncryptionSystemWorkflowPayloads counts the payloads of the workflows the server owns that a system workflow
+	// policy handled. A namespace that should have none showing up here is worth a look.
+	EncryptionSystemWorkflowPayloads = DefaultCounterVec("enc_system_workflow_payloads_total", "Total payload groups of system workflows handled by a system workflow policy, labeled by policy, direction, and namespace ID", "policy", "direction", "namespace_id")
+
 	// Translation interceptor
 
 	translationLabels  = []string{"kind", "message_type"}
@@ -176,6 +180,7 @@ func init() {
 		EncryptionOpaquePassed,
 		EncryptionOpaqueRejected,
 		EncryptionAdminVisitFailures,
+		EncryptionSystemWorkflowPayloads,
 	)
 
 	prometheus.MustRegister(TranslationCount)
