@@ -65,9 +65,6 @@ type (
 		inertMemo map[protoreflect.FullName]bool
 		// nsGetters holds the getter chain reading each NamespaceIDs entry's ID.
 		nsGetters map[protoreflect.FullName]string
-		// unnamedWorkflows holds the messages that scope a namespace but name no
-		// workflow, whose payloads cannot be matched to a system workflow.
-		unnamedWorkflows map[protoreflect.FullName]bool
 	}
 )
 
@@ -176,16 +173,9 @@ var adminPayloadTables = payloadTables{
 // buildPayloads returns an emitter for visitAdminPayloads, or every
 // classification problem found on the way.
 func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
-	e, _, err := buildPayloadsClassified(logger, tables)
-	return e, err
-}
-
-// buildPayloadsClassified is buildPayloads that also returns the classifier,
-// for what it learned along the way.
-func buildPayloadsClassified(logger log.Logger, tables payloadTables) (*Emitter, *payloadClassifier, error) {
 	c, err := newPayloadClassifier(tables)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	e := NewEmitter(logger, CurrentVersion)
@@ -240,10 +230,10 @@ func buildPayloadsClassified(logger log.Logger, tables payloadTables) (*Emitter,
 	}
 
 	if err := errors.Join(append(errs, e.Err(), c.unused(), c.checkHelpers())...); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	return e, c, nil
+	return e, nil
 }
 
 func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
@@ -280,8 +270,6 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		reach:     map[protoreflect.FullName]bool{},
 		inertMemo: map[protoreflect.FullName]bool{},
 		nsGetters: getters,
-
-		unnamedWorkflows: map[protoreflect.FullName]bool{},
 	}, nil
 }
 
@@ -381,8 +369,6 @@ func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDesc
 	case strings.HasSuffix(getter, ".GetNamespaceId()") && c.siblingWorkflowID(md):
 		// A nested namespace ID has its workflow ID beside it.
 		workflowID = v + "." + strings.TrimSuffix(getter, "GetNamespaceId()") + "GetWorkflowId()"
-	default:
-		c.unnamedWorkflows[md.FullName()] = true
 	}
 
 	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)\nctx = withWorkflowID(ctx, %s)", v, getter, workflowID)

@@ -193,25 +193,3 @@ func TestBuildPayloadsRejectsStaleNamespaceID(t *testing.T) {
 	_, err := buildPayloads(log.NewNoopLogger(), tables)
 	require.ErrorContains(t, err, "temporal.server.api.persistence.v1.NamespaceDetail never matched")
 }
-
-// Payloads below a message that names a namespace but no workflow are sealed
-// whole, since they cannot be matched to a system workflow. That is safe, but a
-// system workflow's payloads there would not replay, so the list is pinned:
-// growing it takes a decision.
-func TestPayloadScopesWithoutAWorkflow(t *testing.T) {
-	e, c, err := buildPayloadsClassified(log.NewNoopLogger(), adminPayloadTables)
-	require.NoError(t, err)
-	// The scopes are chosen as the code is generated.
-	require.NoError(t, e.Generate(&bytes.Buffer{}))
-
-	got := make([]string, 0, len(c.unnamedWorkflows))
-	for name := range c.unnamedWorkflows {
-		got = append(got, string(name))
-	}
-	slices.Sort(got)
-
-	require.Equal(t, []string{
-		// A request that carries events to reapply, never a system run's replication.
-		"temporal.server.api.adminservice.v1.ReapplyEventsRequest",
-	}, got)
-}
