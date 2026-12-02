@@ -69,9 +69,10 @@ The tests below turn every class of mistake found so far into a build failure.
 - **Replay the server's own histories, sealed.** `interceptor/system_workflow_replay_test.go` takes the histories
   the server keeps to test its schedulers and deployments, plants canaries where a customer's data sits, puts
   them through the encryptor as a system workflow's, and replays the result with the server's own workflow code
-  and no codec. It requires that the history replays, that no canary is left readable, and that the same history
-  sealed as an ordinary workflow's does not replay, so the replay could notice a payload left sealed. This is
-  what finds a payload the worker decodes that nobody listed.
+  and no codec. It requires that the history replays, that no canary is left readable, that opening what was
+  sealed gives the history back, and that the same history sealed as an ordinary workflow's does not replay, so
+  the replay could notice a payload left sealed. This is what finds a payload the worker decodes that nobody
+  listed, and a seal that its opening does not undo.
 - **Canaries by descriptor.** `canary_test.go` fills every payload and failure a table message can reach, by its
   descriptor, seals it, and searches the wire form for any canary left, with no walker involved. A field added to
   the server's proto is covered without anyone listing it.

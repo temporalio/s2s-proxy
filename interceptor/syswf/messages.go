@@ -35,7 +35,7 @@ var codecs = map[string]struct {
 	marshal   func(proto.Message) ([]byte, error)
 }{
 	"json/protobuf":   {protojson.Unmarshal, protojson.Marshal},
-	"binary/protobuf": {proto.Unmarshal, proto.Marshal},
+	"binary/protobuf": {proto.Unmarshal, proto.MarshalOptions{Deterministic: true}.Marshal},
 }
 
 // payloadsWrapperName is a bare Payloads, which the SDK wraps the value of a MutableSideEffect marker in. A

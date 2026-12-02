@@ -2,6 +2,7 @@ package interceptor
 
 import (
 	"compress/gzip"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	commonpb "go.temporal.io/api/common/v1"
 	failurepb "go.temporal.io/api/failure/v1"
 	historypb "go.temporal.io/api/history/v1"
+	"go.temporal.io/api/proxy"
 	sdkpb "go.temporal.io/api/sdk/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -28,6 +30,8 @@ import (
 	"go.temporal.io/server/service/worker/workerdeployment"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // The system worker has no codec, so a history it replays has to come through the proxy with everything it
@@ -68,7 +72,7 @@ type path struct {
 	name string
 	// seal puts events through the encryptor as the history of the workflow workflowID, and returns what the peer
 	// would store.
-	seal func(t *testing.T, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent
+	seal func(t *testing.T, e *AdminEncryptor, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent
 }
 
 var paths = []path{
@@ -88,7 +92,7 @@ func sealingEncryptor(t *testing.T) *AdminEncryptor {
 
 // sealedAsRawHistory is how a reply to a request for a workflow's history carries it. The reply names no
 // execution, so the policy takes the workflow ID from the request.
-func sealedAsRawHistory(t *testing.T, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent {
+func sealedAsRawHistory(t *testing.T, e *AdminEncryptor, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent {
 	t.Helper()
 
 	blob, err := serializer.SerializeEvents(events)
@@ -99,7 +103,7 @@ func sealedAsRawHistory(t *testing.T, workflowID string, events []*historypb.His
 		NamespaceId: "ns-id",
 		Execution:   &commonpb.WorkflowExecution{WorkflowId: workflowID},
 	}
-	require.NoError(t, adminCall(t, sealingEncryptor(t).Unary, request, reply, func() error { return nil }))
+	require.NoError(t, adminCall(t, e.Unary, request, reply, func() error { return nil }))
 
 	out, err := serializer.DeserializeEvents(reply.GetHistoryBatches()[0])
 	require.NoError(t, err)
@@ -108,7 +112,7 @@ func sealedAsRawHistory(t *testing.T, workflowID string, events []*historypb.His
 }
 
 // sealedAsReplicationTask is how replication carries it: a task that names the workflow itself.
-func sealedAsReplicationTask(t *testing.T, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent {
+func sealedAsReplicationTask(t *testing.T, e *AdminEncryptor, workflowID string, events []*historypb.HistoryEvent) []*historypb.HistoryEvent {
 	t.Helper()
 
 	blob, err := serializer.SerializeEvents(events)
@@ -117,10 +121,42 @@ func sealedAsReplicationTask(t *testing.T, workflowID string, events []*historyp
 	reply := dlqReply(&replication.ReplicationTask{Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
 		HistoryTaskAttributes: &replication.HistoryTaskAttributes{NamespaceId: "ns-id", WorkflowId: workflowID, RunId: "run", Events: blob},
 	}})
-	require.NoError(t, adminCall(t, sealingEncryptor(t).Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
+	require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, reply, func() error { return nil }))
 
 	out, err := serializer.DeserializeEvents(reply.GetReplicationTasks()[0].GetHistoryTaskAttributes().GetEvents())
 	require.NoError(t, err)
+
+	return out
+}
+
+// normalised returns history with every payload that holds a proto message written the one way. Serializing a
+// message does not keep the order of its maps, so two payloads of the same message can differ in their bytes.
+func normalised(t *testing.T, history *historypb.History) *historypb.History {
+	t.Helper()
+
+	out := proto.Clone(history).(*historypb.History)
+	for _, e := range out.GetEvents() {
+		require.NoError(t, proxy.VisitPayloads(context.Background(), e, proxy.VisitPayloadsOptions{
+			Visitor: func(_ *proxy.VisitPayloadsContext, ps []*commonpb.Payload) ([]*commonpb.Payload, error) {
+				for _, p := range ps {
+					name := string(p.GetMetadata()["messageType"])
+					if string(p.GetMetadata()["encoding"]) != "binary/protobuf" || name == "" {
+						continue
+					}
+					mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
+					if err != nil {
+						continue
+					}
+					m := mt.New().Interface()
+					if err := proto.Unmarshal(p.GetData(), m); err != nil {
+						continue
+					}
+					p.Data, _ = proto.MarshalOptions{Deterministic: true}.Marshal(m)
+				}
+				return ps, nil
+			},
+		}))
+	}
 
 	return out
 }
@@ -129,7 +165,29 @@ func sealedAsReplicationTask(t *testing.T, workflowID string, events []*historyp
 func sealedAs(t *testing.T, via path, workflowID string, history *historypb.History) *historypb.History {
 	t.Helper()
 
-	return &historypb.History{Events: via.seal(t, workflowID, history.GetEvents())}
+	return &historypb.History{Events: via.seal(t, sealingEncryptor(t), workflowID, history.GetEvents())}
+}
+
+// openedAs puts history through the encryptor that opens what the peer sent, by the same path.
+func openedAs(t *testing.T, via path, workflowID string, history *historypb.History) *historypb.History {
+	t.Helper()
+
+	return &historypb.History{Events: via.seal(t, requireAdminEncryptor(t, adminConfig(&fakeVault{})), workflowID, history.GetEvents())}
+}
+
+// requireSameHistory requires that opening what was sealed gives back the history that was sealed. It is
+// what a cluster on the other side stores when the proxy there opens a system workflow's history, and if it
+// differs the workflow cannot be replayed there.
+func requireSameHistory(t *testing.T, want, got *historypb.History) {
+	t.Helper()
+
+	want, got = normalised(t, want), normalised(t, got)
+
+	require.Len(t, got.GetEvents(), len(want.GetEvents()))
+	for i := range want.GetEvents() {
+		require.True(t, proto.Equal(want.GetEvents()[i], got.GetEvents()[i]),
+			"event %d %s is not what was sealed:\nwant %v\ngot  %v", want.GetEvents()[i].GetEventId(), want.GetEvents()[i].GetEventType(), want.GetEvents()[i], got.GetEvents()[i])
+	}
 }
 
 func schedulerReplayer() worker.WorkflowReplayer {
@@ -218,6 +276,8 @@ func TestSchedulerHistoriesReplayWhenSealed(t *testing.T) {
 				require.NoError(t, err)
 				require.NotContains(t, string(wire), "CANARY", "customer data is readable after the proxy sealed the history")
 
+				requireSameHistory(t, history, openedAs(t, via, "temporal-sys-scheduler:replay", sealed))
+
 				ordinary := sealedAs(t, via, "wf", history)
 				require.Error(t, schedulerReplayer().ReplayWorkflowHistory(logger, clone(ordinary)),
 					"a history sealed whole cannot replay, or this test would not notice a payload left sealed")
@@ -275,6 +335,8 @@ func TestWorkerDeploymentHistoriesReplayWhenSealed(t *testing.T) {
 			sealed := sealedAs(t, paths[0], id, history)
 			require.NoError(t, replayer.ReplayWorkflowHistory(logger, clone(sealed)),
 				"the history replays after the proxy has sealed it as a deployment's")
+
+			requireSameHistory(t, history, openedAs(t, paths[0], id, sealed))
 		})
 	}
 }
