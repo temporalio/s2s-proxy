@@ -39,8 +39,8 @@ type (
 	// EncryptorConfig means what it means for [NewEncryptor].
 	AdminEncryptorConfig struct {
 		EncryptorConfig
-		// Executions identifies system-owned runs in sealed local-server replication replies.
-		Executions ExecutionClassifier
+		// PreserveExecution identifies system-owned runs in sealed local-server replication replies.
+		PreserveExecution ExecutionPreserver
 		// AllowOpaquePlaintext lets opaque data, such as HSM and CHASM state, cross
 		// unsealed when sealing. Off, a message carrying any fails instead.
 		AllowOpaquePlaintext bool
@@ -89,9 +89,9 @@ type (
 	// adminVisit is one direction's work over an admin message. A nil adminVisit
 	// does nothing, which is what a direction with no vault work gets.
 	adminVisit struct {
-		payloads   *proxy.VisitPayloadsOptions
-		opaque     func(path string, data []byte) error
-		executions ExecutionClassifier
+		payloads          *proxy.VisitPayloadsOptions
+		opaque            func(path string, data []byte) error
+		preserveExecution ExecutionPreserver
 		// details visits the payloads in a gRPC error's details, through the
 		// upstream interceptor that already knows which detail types hold them.
 		details grpc.UnaryClientInterceptor
@@ -140,7 +140,7 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 				return nil, err
 			}
 			if cfg.Reverse {
-				seal.executions = cfg.Executions
+				seal.preserveExecution = cfg.PreserveExecution
 			}
 		}
 	}
@@ -210,7 +210,7 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 			return visitErr
 		}
 
-		if err := req.visit(ctx, request); err != nil {
+		if err := req.visit(ctx, request, nil); err != nil {
 			return failed(err)
 		}
 
@@ -218,10 +218,7 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 			return failed(resp.visitError(ctx, err))
 		}
 
-		if resp != nil && resp.executions != nil {
-			ctx = withRepairExecution(ctx, request)
-		}
-		return failed(resp.visit(ctx, reply))
+		return failed(resp.visit(ctx, reply, request))
 	}
 }
 
@@ -264,7 +261,7 @@ type adminClientStream struct {
 }
 
 func (s *adminClientStream) SendMsg(m any) error {
-	if err := s.send.visit(s.ctx, m); err != nil {
+	if err := s.send.visit(s.ctx, m, nil); err != nil {
 		return s.failed(surface(err))
 	}
 
@@ -276,7 +273,7 @@ func (s *adminClientStream) RecvMsg(m any) error {
 		return s.failed(surface(s.recv.visitError(s.ctx, err)))
 	}
 
-	return s.failed(surface(s.recv.visit(s.ctx, m)))
+	return s.failed(surface(s.recv.visit(s.ctx, m, nil)))
 }
 
 // VisitError is a message this proxy failed to seal or open, as opposed to an
@@ -366,29 +363,35 @@ func markOpaque(opaque func(string, []byte) error) func(string, []byte) error {
 	}
 }
 
-// visit runs v over m when m is a proto message.
-func (v *adminVisit) visit(ctx context.Context, m any) error {
+// visit runs v over a protobuf message. request is set for unary replies.
+func (v *adminVisit) visit(ctx context.Context, m, request any) error {
 	msg, ok := m.(proto.Message)
 	if v == nil || !ok {
 		return nil
 	}
 
-	var executions ExecutionClassifier
-	switch msg.(type) {
-	case *adminservice.StreamWorkflowReplicationMessagesResponse,
-		*adminservice.GetReplicationMessagesResponse,
-		*adminservice.GetDLQReplicationMessagesResponse,
-		*adminservice.GetWorkflowExecutionRawHistoryResponse,
-		*adminservice.GetWorkflowExecutionRawHistoryV2Response,
-		*adminservice.SyncWorkflowStateResponse:
-		executions = v.executions
+	var preserveExecution ExecutionPreserver
+	if v.preserveExecution != nil {
+		switch reply := msg.(type) {
+		case *adminservice.StreamWorkflowReplicationMessagesResponse,
+			*adminservice.GetReplicationMessagesResponse,
+			*adminservice.GetDLQReplicationMessagesResponse:
+			preserveExecution = v.preserveExecution
+		case *adminservice.GetWorkflowExecutionRawHistoryResponse,
+			*adminservice.GetWorkflowExecutionRawHistoryV2Response:
+			ctx = withRepairExecution(ctx, request, nil)
+			preserveExecution = v.preserveExecution
+		case *adminservice.SyncWorkflowStateResponse:
+			ctx = withRepairExecution(ctx, request, reply.GetVersionedTransitionArtifact())
+			preserveExecution = v.preserveExecution
+		}
 	}
 	return VisitAdminPayloads(ctx, msg, AdminVisitOptions{
-		ExecutionClassifier: executions,
-		PayloadOptions:      v.payloads,
-		FailureOptions:      v.failures,
-		FailuresAfter:       v.failuresAfter,
-		Opaque:              v.opaque,
+		PreserveExecution: preserveExecution,
+		PayloadOptions:    v.payloads,
+		FailureOptions:    v.failures,
+		FailuresAfter:     v.failuresAfter,
+		Opaque:            v.opaque,
 	})
 }
 

@@ -5,8 +5,9 @@ import (
 	"errors"
 
 	commonpb "go.temporal.io/api/common/v1"
+	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
-	adminservice "go.temporal.io/server/api/adminservice/v1"
+	persistencepb "go.temporal.io/server/api/persistence/v1"
 	replicationpb "go.temporal.io/server/api/replication/v1"
 )
 
@@ -17,89 +18,90 @@ type ExecutionKey struct {
 	RunID       string
 }
 
-// ExecutionClass is empty for an ordinary run, or names a verified system workflow family.
-type ExecutionClass string
+// ExecutionPreserver reports whether a verified local run should cross replication
+// with its original payloads. A non-nil start is event 1 from the local server.
+type ExecutionPreserver func(ctx context.Context, key ExecutionKey, start *historypb.HistoryEvent) (bool, error)
 
-// ExecutionClassifier classifies an exact local run. If supplied, start is event 1
-// from a trusted response from that server.
-type ExecutionClassifier interface {
-	Classify(ctx context.Context, key ExecutionKey, start *historypb.HistoryEvent) (ExecutionClass, error)
+type executionTask interface {
+	GetNamespaceId() string
+	GetWorkflowId() string
+	GetRunId() string
 }
 
 type executionVisitKey struct{}
 
 type executionVisit struct {
 	key        ExecutionKey
-	history    *replicationpb.HistoryTaskAttributes
 	classified bool
-	class      ExecutionClass
+	preserve   bool
 }
 
-func withExecution(ctx context.Context, namespaceID, workflowID, runID string) context.Context {
-	return context.WithValue(ctx, executionVisitKey{}, &executionVisit{
-		key: ExecutionKey{NamespaceID: namespaceID, WorkflowID: workflowID, RunID: runID},
-	})
+// accepts reports whether every identity field named by other agrees with key.
+func (key ExecutionKey) accepts(other ExecutionKey) bool {
+	return (other.NamespaceID == "" || other.NamespaceID == key.NamespaceID) &&
+		(other.WorkflowID == "" || other.WorkflowID == key.WorkflowID) &&
+		(other.RunID == "" || other.RunID == key.RunID)
 }
 
-func withExecutionScope(ctx context.Context, opts AdminVisitOptions, namespaceID, workflowID, runID string) context.Context {
-	if opts.ExecutionClassifier == nil {
+func withExecution(ctx context.Context, key ExecutionKey) context.Context {
+	return context.WithValue(ctx, executionVisitKey{}, &executionVisit{key: key})
+}
+
+func withTaskExecution(ctx context.Context, opts AdminVisitOptions, task executionTask) context.Context {
+	namespaceID := task.GetNamespaceId()
+	ctx = withNamespaceID(ctx, namespaceID)
+	if opts.PreserveExecution == nil {
 		return ctx
 	}
-	return withExecution(ctx, namespaceID, workflowID, runID)
+	return withExecution(ctx, ExecutionKey{namespaceID, task.GetWorkflowId(), task.GetRunId()})
 }
 
-func withHistoryExecution(ctx context.Context, opts AdminVisitOptions, task *replicationpb.HistoryTaskAttributes) context.Context {
-	if opts.ExecutionClassifier == nil {
+func withStateExecution(ctx context.Context, opts AdminVisitOptions, info *persistencepb.WorkflowExecutionInfo, state *persistencepb.WorkflowExecutionState) context.Context {
+	namespaceID := info.GetNamespaceId()
+	ctx = withNamespaceID(ctx, namespaceID)
+	if opts.PreserveExecution == nil {
 		return ctx
 	}
-	visit := &executionVisit{
-		key:     ExecutionKey{NamespaceID: task.GetNamespaceId(), WorkflowID: task.GetWorkflowId(), RunID: task.GetRunId()},
-		history: task,
-	}
-	return context.WithValue(ctx, executionVisitKey{}, visit)
-}
-
-func withStateExecution(ctx context.Context, opts AdminVisitOptions, namespaceID, workflowID, runID string) context.Context {
-	if opts.ExecutionClassifier == nil {
-		return ctx
-	}
+	key := ExecutionKey{namespaceID, info.GetWorkflowId(), state.GetRunId()}
 	if parent, ok := ctx.Value(executionVisitKey{}).(*executionVisit); ok {
 		// A mutation may omit identity already supplied by its parent.
-		if (namespaceID == "" || namespaceID == parent.key.NamespaceID) &&
-			(workflowID == "" || workflowID == parent.key.WorkflowID) &&
-			(runID == "" || runID == parent.key.RunID) {
+		if parent.key.accepts(key) {
 			return ctx
 		}
 		// Invalidate conflicting identity instead of inheriting the exemption.
-		return withExecution(ctx, "", "", "")
+		key = ExecutionKey{}
 	}
-	return withExecution(ctx, namespaceID, workflowID, runID)
+	return withExecution(ctx, key)
 }
 
-func withNewRunScope(ctx context.Context, opts AdminVisitOptions, runID string) context.Context {
-	if opts.ExecutionClassifier == nil {
+func withNewRun(ctx context.Context, opts AdminVisitOptions, runID string) context.Context {
+	if opts.PreserveExecution == nil {
 		return ctx
 	}
-	return withNewRun(ctx, runID)
-}
-
-func withNewRun(ctx context.Context, runID string) context.Context {
 	if parent, ok := ctx.Value(executionVisitKey{}).(*executionVisit); ok {
-		return withExecution(ctx, parent.key.NamespaceID, parent.key.WorkflowID, runID)
+		key := parent.key
+		key.RunID = runID
+		return withExecution(ctx, key)
 	}
-	return withExecution(ctx, "", "", "")
+	return withExecution(ctx, ExecutionKey{})
 }
 
-func visitHistoryNewRun(ctx context.Context, opts AdminVisitOptions, blob *commonpb.DataBlob) error {
-	if opts.ExecutionClassifier == nil || len(blob.GetData()) == 0 {
+// visitHistoryTask visits the predecessor under the execution scope established
+// by the generated visitor, then establishes a separate scope for the successor.
+func visitHistoryTask(ctx context.Context, opts AdminVisitOptions, _ string, task *replicationpb.HistoryTaskAttributes) error {
+	if err := visitEventBlob(ctx, opts, task.GetEvents()); err != nil {
+		return err
+	}
+	for _, batch := range task.GetEventsBatches() {
+		if err := visitEventBlob(ctx, opts, batch); err != nil {
+			return err
+		}
+	}
+	blob := task.GetNewRunEvents()
+	if opts.PreserveExecution == nil || len(blob.GetData()) == 0 {
 		return visitEventBlob(ctx, opts, blob)
 	}
 
-	visit, ok := ctx.Value(executionVisitKey{}).(*executionVisit)
-	if !ok || visit.history == nil {
-		return markVisitError(errors.New("new run history has no predecessor"))
-	}
-	task := visit.history
 	runID := task.GetNewRunId()
 	if runID == "" {
 		// Older history tasks name the successor only in the predecessor's
@@ -113,14 +115,17 @@ func visitHistoryNewRun(ctx context.Context, opts AdminVisitOptions, blob *commo
 			return markVisitError(err)
 		}
 		if len(events) != 0 {
-			runID = events[len(events)-1].GetWorkflowExecutionContinuedAsNewEventAttributes().GetNewExecutionRunId()
+			last := events[len(events)-1]
+			if last.GetEventType() == enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW {
+				runID = last.GetWorkflowExecutionContinuedAsNewEventAttributes().GetNewExecutionRunId()
+			}
 		}
 	}
-	return visitEventBlob(withNewRun(ctx, runID), opts, blob)
+	return visitEventBlob(withNewRun(ctx, opts, runID), opts, blob)
 }
 
 func preserveExecution(ctx context.Context, opts AdminVisitOptions, start *historypb.HistoryEvent) (bool, error) {
-	if opts.ExecutionClassifier == nil {
+	if opts.PreserveExecution == nil {
 		return false, nil
 	}
 	visit, ok := ctx.Value(executionVisitKey{}).(*executionVisit)
@@ -135,25 +140,42 @@ func preserveExecution(ctx context.Context, opts AdminVisitOptions, start *histo
 		return false, markVisitError(errors.New("replication payload namespace differs from execution namespace"))
 	}
 	if !visit.classified {
-		class, err := opts.ExecutionClassifier.Classify(ctx, key, start)
+		preserve, err := opts.PreserveExecution(ctx, key, start)
 		if err != nil {
 			return false, markVisitError(err)
 		}
-		visit.class = class
+		visit.preserve = preserve
 		visit.classified = true
 	}
-	return visit.class != "", nil
+	return visit.preserve, nil
 }
 
-func withRepairExecution(ctx context.Context, request any) context.Context {
-	switch r := request.(type) {
-	case *adminservice.GetWorkflowExecutionRawHistoryRequest:
-		return withExecution(ctx, r.GetNamespaceId(), r.GetExecution().GetWorkflowId(), r.GetExecution().GetRunId())
-	case *adminservice.GetWorkflowExecutionRawHistoryV2Request:
-		return withExecution(ctx, r.GetNamespaceId(), r.GetExecution().GetWorkflowId(), r.GetExecution().GetRunId())
-	case *adminservice.SyncWorkflowStateRequest:
-		return withExecution(ctx, r.GetNamespaceId(), r.GetExecution().GetWorkflowId(), r.GetExecution().GetRunId())
-	default:
-		return ctx
+// withRepairExecution scopes a raw-history or state-repair reply to its request.
+func withRepairExecution(ctx context.Context, request any, artifact *replicationpb.VersionedTransitionArtifact) context.Context {
+	var key ExecutionKey
+	if request, ok := request.(interface {
+		GetNamespaceId() string
+		GetExecution() *commonpb.WorkflowExecution
+	}); ok {
+		execution := request.GetExecution()
+		key = ExecutionKey{request.GetNamespaceId(), execution.GetWorkflowId(), execution.GetRunId()}
 	}
+
+	if artifact != nil {
+		mutation := artifact.GetSyncWorkflowStateMutationAttributes().GetStateMutation()
+		info, state := mutation.GetExecutionInfo(), mutation.GetExecutionState()
+		if snapshot := artifact.GetSyncWorkflowStateSnapshotAttributes().GetState(); snapshot != nil {
+			info, state = snapshot.GetExecutionInfo(), snapshot.GetExecutionState()
+		}
+		reported := ExecutionKey{info.GetNamespaceId(), info.GetWorkflowId(), state.GetRunId()}
+		// SyncWorkflowState can resolve the current run. Use the returned ID to
+		// scope the entire artifact, even if the current run has since changed.
+		if key.RunID == "" {
+			key.RunID = reported.RunID
+		}
+		if !key.accepts(reported) {
+			key = ExecutionKey{}
+		}
+	}
+	return withExecution(ctx, key)
 }

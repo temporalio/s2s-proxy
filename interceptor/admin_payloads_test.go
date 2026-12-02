@@ -209,6 +209,24 @@ func TestVisitAdminPayloadsRequiresOptions(t *testing.T) {
 	require.ErrorContains(t, VisitAdminPayloads(context.Background(), &adminservice.ReapplyEventsRequest{}, noOpaque), "requires an opaque data handler")
 }
 
+func TestVisitEventBlobPreservesRepairedUTF8(t *testing.T) {
+	var calls atomic.Int32
+	opts := sealOpts(&calls)
+	opts.FailureOptions = visitFailureOpts(encodeFailure)
+	opts.PreserveExecution = func(context.Context, ExecutionKey, *history.HistoryEvent) (bool, error) {
+		return true, nil
+	}
+	ctx := withExecution(t.Context(), ExecutionKey{NamespaceID: "ns", WorkflowID: "workflow", RunID: "run"})
+	blob := makeHistoryEventsBlobWithUTF8("\xff")
+	require.NoError(t, visitEventBlob(ctx, opts, blob))
+
+	events, err := serializer.DeserializeEvents(blob)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	require.Equal(t, "abc\uFFFD", events[1].GetActivityTaskFailedEventAttributes().GetFailure().GetMessage())
+	require.Zero(t, calls.Load())
+}
+
 // Invalid UTF-8 in a field the 1.22 protos do not know (links) cannot be
 // repaired. The blob must be refused, not emptied.
 func TestVisitEventBlobUnrepairableUTF8(t *testing.T) {

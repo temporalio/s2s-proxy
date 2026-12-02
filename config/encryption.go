@@ -55,9 +55,11 @@ type (
 	// opens sealed payloads received from it. With Failures, sealing includes
 	// the message and stack trace of eligible failures.
 	//
-	// Replication replies preserve the source payloads and failures of verified
-	// server-owned schedulers, batch jobs, and worker deployments. Embedded
-	// application data in these runs retains its source encoding as well.
+	// Replication replies use stored start events to identify scheduler, batch,
+	// and worker deployment runs whose payloads and failures are preserved.
+	// This depends on the source having reserved its internal worker task queue
+	// when those histories were created. Embedded application data also keeps
+	// its source encoding.
 	//
 	// Payloads are sealed with a data encryption key (DEK), which is itself
 	// wrapped by a key encryption key (KEK) held in a cloud KMS or an extension

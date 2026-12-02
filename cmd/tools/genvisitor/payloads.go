@@ -39,11 +39,6 @@ type (
 		// to visitAdminPayloads, so they are walked as roots alongside the admin
 		// messages.
 		DecodeTargets []protoreflect.FullName
-		// NamespaceIDs maps a message whose namespace ID is nested to the dotted
-		// path of the field holding it. Messages with a namespace_id field of their
-		// own need no entry. Either way, everything below the message is visited
-		// with that ID on its context.
-		NamespaceIDs map[protoreflect.FullName]string
 	}
 
 	// payloadHelper names the hand-written function that walks a message, and
@@ -63,16 +58,11 @@ type (
 		reach  map[protoreflect.FullName]bool
 		// inertMemo caches isInert answers that did not depend on a cycle.
 		inertMemo map[protoreflect.FullName]bool
-		// nsGetters holds the getter chain reading each NamespaceIDs entry's ID.
-		nsGetters map[protoreflect.FullName]string
 	}
 )
 
 var adminPayloadTables = payloadTables{
 	EventBlobs: map[protoreflect.FullName]bool{
-		"temporal.server.api.replication.v1.HistoryTaskAttributes.events":                              true,
-		"temporal.server.api.replication.v1.HistoryTaskAttributes.new_run_events":                      true,
-		"temporal.server.api.replication.v1.HistoryTaskAttributes.events_batches":                      true,
 		"temporal.server.api.replication.v1.BackfillHistoryTaskAttributes.event_batches":               true,
 		"temporal.server.api.replication.v1.NewRunInfo.event_batch":                                    true,
 		"temporal.server.api.replication.v1.VersionedTransitionArtifact.event_batches":                 true,
@@ -102,6 +92,15 @@ var adminPayloadTables = payloadTables{
 		"temporal.server.api.common.v1.HistoryTask.blob": true,
 	},
 	Helpers: map[protoreflect.FullName]payloadHelper{
+		// The successor in a legacy history task can depend on its predecessor's events.
+		"temporal.server.api.replication.v1.HistoryTaskAttributes": {
+			Name: "visitHistoryTask",
+			Handles: []protoreflect.FullName{
+				"temporal.server.api.replication.v1.HistoryTaskAttributes.events",
+				"temporal.server.api.replication.v1.HistoryTaskAttributes.events_batches",
+				"temporal.server.api.replication.v1.HistoryTaskAttributes.new_run_events",
+			},
+		},
 		// A serialized history task, which decodes to one of DecodeTargets
 		// depending on its category.
 		"temporal.server.api.adminservice.v1.AddTasksRequest.Task": {
@@ -153,12 +152,6 @@ var adminPayloadTables = payloadTables{
 		"temporal.server.api.persistence.v1.TaskInfo.component_ref":                                    "serialized CHASM component reference (IDs and a path)",
 		"temporal.server.api.taskqueue.v1.PartitionScaleInfo.backlog_counts":                           "packed per-partition counters",
 	},
-	NamespaceIDs: map[protoreflect.FullName]string{
-		// Activities, buffered events, and CHASM nodes sit beside the execution
-		// info, not under it, in both the full state and a mutation of it.
-		"temporal.server.api.persistence.v1.WorkflowMutableState":         "execution_info.namespace_id",
-		"temporal.server.api.persistence.v1.WorkflowMutableStateMutation": "execution_info.namespace_id",
-	},
 	// What a serialized history task decodes to, one per persisted category.
 	DecodeTargets: []protoreflect.FullName{
 		"temporal.server.api.persistence.v1.ArchivalTaskInfo",
@@ -194,11 +187,7 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 		}
 		return call
 	})
-	e.AddScopedHandler(c.isEventBlob, true, func(v string, path VisitPath) string {
-		field, _ := path[len(path)-1].AsField()
-		if field.FullName() == "temporal.server.api.replication.v1.HistoryTaskAttributes.new_run_events" {
-			return returnOnErr(fmt.Sprintf("visitHistoryNewRun(ctx, opts, %s)", v))
-		}
+	e.AddScopedHandler(c.isEventBlob, true, func(v string, _ VisitPath) string {
 		return returnOnErr(fmt.Sprintf("visitEventBlob(ctx, opts, %s)", v))
 	})
 	// Opaque data is never sealed, so it needs no namespace.
@@ -214,7 +203,7 @@ func buildPayloads(logger log.Logger, tables payloadTables) (*Emitter, error) {
 		return returnOnErr(fmt.Sprintf("%s(ctx, opts, %q, %s)", tables.Helpers[md.FullName()].Name, path.String(), v))
 	})
 	e.SetCheck(c.check)
-	e.SetScope(c.messageScope)
+	e.SetScope(messageScope)
 
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
 		if mt.Descriptor().ParentFile().Package() == adminServicePackage {
@@ -254,16 +243,6 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		}
 	}
 
-	getters := make(map[protoreflect.FullName]string, len(tables.NamespaceIDs))
-	for name, path := range tables.NamespaceIDs {
-		g, err := namespaceIDGetter(name, path)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		getters[name] = g
-	}
-
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -273,44 +252,7 @@ func newPayloadClassifier(tables payloadTables) (*payloadClassifier, error) {
 		used:      map[protoreflect.FullName]bool{},
 		reach:     map[protoreflect.FullName]bool{},
 		inertMemo: map[protoreflect.FullName]bool{},
-		nsGetters: getters,
 	}, nil
-}
-
-// namespaceIDGetter returns the getter chain that reads the string field at
-// the dotted path from a message of type name.
-func namespaceIDGetter(name protoreflect.FullName, path string) (string, error) {
-	d, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
-	if err != nil {
-		return "", fmt.Errorf("namespace ID of %s: %w", name, err)
-	}
-	md, ok := d.(protoreflect.MessageDescriptor)
-	if !ok {
-		return "", fmt.Errorf("namespace ID of %s: not a message", name)
-	}
-
-	var getters []string
-	parts := strings.Split(path, ".")
-	for i, part := range parts {
-		f := md.Fields().ByName(protoreflect.Name(part))
-		if f == nil || f.IsList() || f.IsMap() {
-			return "", fmt.Errorf("namespace ID of %s: %s is not a singular field of %s", name, part, md.FullName())
-		}
-		getters = append(getters, fmt.Sprintf("Get%s()", camelToPascalCase(f.JSONName())))
-
-		if i == len(parts)-1 {
-			if f.Kind() != protoreflect.StringKind {
-				return "", fmt.Errorf("namespace ID of %s: %s is not a string", name, f.FullName())
-			}
-			break
-		}
-		if f.Kind() != protoreflect.MessageKind {
-			return "", fmt.Errorf("namespace ID of %s: %s is not a message", name, f.FullName())
-		}
-		md = f.Message()
-	}
-
-	return strings.Join(getters, "."), nil
 }
 
 // isPublicMessage matches the first public API message on a path that can hold
@@ -351,47 +293,27 @@ func (c *payloadClassifier) isHelper(vt VisitType, _ VisitPath) bool {
 	return false
 }
 
-// messageScope supplies execution identity only at typed replication boundaries.
-func (c *payloadClassifier) messageScope(v string, md protoreflect.MessageDescriptor) string {
+// messageScope binds a namespace ID and, at replication boundaries, an exact run.
+func messageScope(v string, md protoreflect.MessageDescriptor) string {
 	const replication = "temporal.server.api.replication.v1."
 	const persistence = "temporal.server.api.persistence.v1."
-	var scope string
 	switch md.FullName() {
-	case replication + "HistoryTaskAttributes":
-		scope = fmt.Sprintf("withHistoryExecution(ctx, opts, %s)", v)
-	case replication + "BackfillHistoryTaskAttributes",
+	case replication + "HistoryTaskAttributes",
+		replication + "BackfillHistoryTaskAttributes",
 		replication + "SyncActivityTaskAttributes",
 		replication + "SyncVersionedTransitionTaskAttributes":
-		scope = fmt.Sprintf("withExecutionScope(ctx, opts, %[1]s.GetNamespaceId(), %[1]s.GetWorkflowId(), %[1]s.GetRunId())", v)
+		return fmt.Sprintf("ctx := withTaskExecution(ctx, opts, %s)", v)
 	case persistence + "WorkflowMutableState", persistence + "WorkflowMutableStateMutation":
-		scope = fmt.Sprintf("withStateExecution(ctx, opts, %[1]s.GetExecutionInfo().GetNamespaceId(), %[1]s.GetExecutionInfo().GetWorkflowId(), %[1]s.GetExecutionState().GetRunId())", v)
+		return fmt.Sprintf("ctx := withStateExecution(ctx, opts, %[1]s.GetExecutionInfo(), %[1]s.GetExecutionState())", v)
 	case replication + "NewRunInfo":
-		scope = fmt.Sprintf("withNewRunScope(ctx, opts, %s.GetRunId())", v)
-	}
-	namespace := c.namespaceScope(v, md)
-	if scope == "" {
-		return namespace
-	}
-	if namespace == "" {
-		return "ctx := " + scope
-	}
-	return namespace + "\nctx = " + scope
-}
-
-// namespaceScope returns the code that puts the namespace ID a message of type
-// md names, read from v, on ctx, or nothing when it names none: its own
-// namespace_id field, or the one NamespaceIDs points at.
-func (c *payloadClassifier) namespaceScope(v string, md protoreflect.MessageDescriptor) string {
-	getter, ok := c.nsGetters[md.FullName()]
-	if !ok {
+		return fmt.Sprintf("ctx := withNewRun(ctx, opts, %s.GetRunId())", v)
+	default:
 		f := md.Fields().ByName("namespace_id")
 		if f == nil || f.Kind() != protoreflect.StringKind || f.IsList() {
 			return ""
 		}
-		getter = "GetNamespaceId()"
+		return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.GetNamespaceId())", v)
 	}
-
-	return fmt.Sprintf("ctx := withNamespaceID(ctx, %s.%s)", v, getter)
 }
 
 func (c *payloadClassifier) matchField(vt VisitType, table map[protoreflect.FullName]bool) bool {
@@ -415,11 +337,6 @@ func (c *payloadClassifier) check(vt VisitType, path VisitPath, matched bool) (A
 			return Prune, nil
 		}
 		return Prune, fmt.Errorf("unhandled recursion: %s at %s; add it to Helpers with a hand-written helper", vt.FullName(), path)
-	}
-	if md, ok := vt.AsMessage(); ok {
-		if _, ok := c.nsGetters[md.FullName()]; ok {
-			c.used[md.FullName()] = true
-		}
 	}
 	if matched {
 		return Descend, nil
@@ -531,7 +448,7 @@ func (c *payloadClassifier) isInertField(f protoreflect.FieldDescriptor) bool {
 // the server has since removed.
 func (c *payloadClassifier) unused() error {
 	var names []protoreflect.FullName
-	for _, n := range slices.Concat(keys(c.tables.EventBlobs), keys(c.tables.Opaque), keys(c.tables.Helpers), keys(c.tables.Ignored), keys(c.tables.NamespaceIDs)) {
+	for _, n := range slices.Concat(keys(c.tables.EventBlobs), keys(c.tables.Opaque), keys(c.tables.Helpers), keys(c.tables.Ignored)) {
 		if !c.used[n] {
 			names = append(names, n)
 		}

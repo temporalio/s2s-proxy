@@ -24,8 +24,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 	case *serverapiadminservice.DescribeMutableStateResponse:
 		y1 := root.GetCacheMutableState()
 		{
-			ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-			ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
+			ctx := withStateExecution(ctx, opts, y1.GetExecutionInfo(), y1.GetExecutionState())
 			for _, val1 := range y1.GetActivityInfos() {
 				y2 := val1.GetLastHeartbeatDetails()
 				if err := visitMessage(ctx, opts, y2); err != nil {
@@ -102,8 +101,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 		}
 		y2 := root.GetDatabaseMutableState()
 		{
-			ctx := withNamespaceID(ctx, y2.GetExecutionInfo().GetNamespaceId())
-			ctx = withStateExecution(ctx, opts, y2.GetExecutionInfo().GetNamespaceId(), y2.GetExecutionInfo().GetWorkflowId(), y2.GetExecutionState().GetRunId())
+			ctx := withStateExecution(ctx, opts, y2.GetExecutionInfo(), y2.GetExecutionState())
 			for _, val1 := range y2.GetActivityInfos() {
 				y3 := val1.GetLastHeartbeatDetails()
 				if err := visitMessage(ctx, opts, y3); err != nil {
@@ -184,8 +182,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_BackfillHistoryTaskAttributes:
 				x1 := oneof.BackfillHistoryTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					for _, item2 := range x1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
 							return err
@@ -193,7 +190,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					}
 					y1 := x1.GetNewRunInfo()
 					{
-						ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+						ctx := withNewRun(ctx, opts, y1.GetRunId())
 						y2 := y1.GetEventBatch()
 						if err := visitEventBlob(ctx, opts, y2); err != nil {
 							return err
@@ -203,27 +200,15 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 				x1 := oneof.HistoryTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withHistoryExecution(ctx, opts, x1)
-					y1 := x1.GetEvents()
-					if err := visitEventBlob(ctx, opts, y1); err != nil {
-						return err
-					}
-					for _, item2 := range x1.GetEventsBatches() {
-						if err := visitEventBlob(ctx, opts, item2); err != nil {
-							return err
-						}
-					}
-					y2 := x1.GetNewRunEvents()
-					if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
+					ctx := withTaskExecution(ctx, opts, x1)
+					if err := visitHistoryTask(ctx, opts, "GetDLQMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/HistoryTaskAttributes/HistoryTaskAttributes", x1); err != nil {
 						return err
 					}
 				}
 			case *serverapireplication.ReplicationTask_SyncActivityTaskAttributes:
 				x1 := oneof.SyncActivityTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					y1 := x1.GetDetails()
 					if err := visitMessage(ctx, opts, y1); err != nil {
 						return err
@@ -245,8 +230,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_SyncVersionedTransitionTaskAttributes:
 				x1 := oneof.SyncVersionedTransitionTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					y1 := x1.GetVersionedTransitionArtifact()
 					for _, item2 := range y1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -255,7 +239,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					}
 					y2 := y1.GetNewRunInfo()
 					{
-						ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+						ctx := withNewRun(ctx, opts, y2.GetRunId())
 						y3 := y2.GetEventBatch()
 						if err := visitEventBlob(ctx, opts, y3); err != nil {
 							return err
@@ -266,8 +250,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						x2 := oneof.SyncWorkflowStateMutationAttributes
 						y3 := x2.GetStateMutation()
 						{
-							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 							y4 := y3.GetExecutionInfo()
 							{
 								ctx := withNamespaceID(ctx, y4.GetNamespaceId())
@@ -347,8 +330,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						x2 := oneof.SyncWorkflowStateSnapshotAttributes
 						y3 := x2.GetState()
 						{
-							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 							for _, val1 := range y3.GetActivityInfos() {
 								y4 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y4); err != nil {
@@ -429,8 +411,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncWorkflowStateTaskAttributes
 				y1 := x1.GetWorkflowState()
 				{
-					ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-					ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
+					ctx := withStateExecution(ctx, opts, y1.GetExecutionInfo(), y1.GetExecutionState())
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y2); err != nil {
@@ -517,8 +498,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_BackfillHistoryTaskAttributes:
 				x1 := oneof.BackfillHistoryTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					for _, item2 := range x1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
 							return err
@@ -526,7 +506,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					}
 					y1 := x1.GetNewRunInfo()
 					{
-						ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+						ctx := withNewRun(ctx, opts, y1.GetRunId())
 						y2 := y1.GetEventBatch()
 						if err := visitEventBlob(ctx, opts, y2); err != nil {
 							return err
@@ -536,27 +516,15 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 				x1 := oneof.HistoryTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withHistoryExecution(ctx, opts, x1)
-					y1 := x1.GetEvents()
-					if err := visitEventBlob(ctx, opts, y1); err != nil {
-						return err
-					}
-					for _, item2 := range x1.GetEventsBatches() {
-						if err := visitEventBlob(ctx, opts, item2); err != nil {
-							return err
-						}
-					}
-					y2 := x1.GetNewRunEvents()
-					if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
+					ctx := withTaskExecution(ctx, opts, x1)
+					if err := visitHistoryTask(ctx, opts, "GetDLQReplicationMessagesResponse/ReplicationTasks/ReplicationTask/Attributes/HistoryTaskAttributes/HistoryTaskAttributes", x1); err != nil {
 						return err
 					}
 				}
 			case *serverapireplication.ReplicationTask_SyncActivityTaskAttributes:
 				x1 := oneof.SyncActivityTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					y1 := x1.GetDetails()
 					if err := visitMessage(ctx, opts, y1); err != nil {
 						return err
@@ -578,8 +546,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_SyncVersionedTransitionTaskAttributes:
 				x1 := oneof.SyncVersionedTransitionTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					y1 := x1.GetVersionedTransitionArtifact()
 					for _, item2 := range y1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -588,7 +555,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					}
 					y2 := y1.GetNewRunInfo()
 					{
-						ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+						ctx := withNewRun(ctx, opts, y2.GetRunId())
 						y3 := y2.GetEventBatch()
 						if err := visitEventBlob(ctx, opts, y3); err != nil {
 							return err
@@ -599,8 +566,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						x2 := oneof.SyncWorkflowStateMutationAttributes
 						y3 := x2.GetStateMutation()
 						{
-							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 							y4 := y3.GetExecutionInfo()
 							{
 								ctx := withNamespaceID(ctx, y4.GetNamespaceId())
@@ -680,8 +646,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						x2 := oneof.SyncWorkflowStateSnapshotAttributes
 						y3 := x2.GetState()
 						{
-							ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-							ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+							ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 							for _, val1 := range y3.GetActivityInfos() {
 								y4 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y4); err != nil {
@@ -762,8 +727,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncWorkflowStateTaskAttributes
 				y1 := x1.GetWorkflowState()
 				{
-					ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-					ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
+					ctx := withStateExecution(ctx, opts, y1.GetExecutionInfo(), y1.GetExecutionState())
 					for _, val1 := range y1.GetActivityInfos() {
 						y2 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y2); err != nil {
@@ -859,8 +823,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_BackfillHistoryTaskAttributes:
 				x1 := oneof.BackfillHistoryTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					for _, item2 := range x1.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
 							return err
@@ -868,7 +831,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					}
 					y2 := x1.GetNewRunInfo()
 					{
-						ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+						ctx := withNewRun(ctx, opts, y2.GetRunId())
 						y3 := y2.GetEventBatch()
 						if err := visitEventBlob(ctx, opts, y3); err != nil {
 							return err
@@ -878,27 +841,15 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 				x1 := oneof.HistoryTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withHistoryExecution(ctx, opts, x1)
-					y2 := x1.GetEvents()
-					if err := visitEventBlob(ctx, opts, y2); err != nil {
-						return err
-					}
-					for _, item2 := range x1.GetEventsBatches() {
-						if err := visitEventBlob(ctx, opts, item2); err != nil {
-							return err
-						}
-					}
-					y3 := x1.GetNewRunEvents()
-					if err := visitHistoryNewRun(ctx, opts, y3); err != nil {
+					ctx := withTaskExecution(ctx, opts, x1)
+					if err := visitHistoryTask(ctx, opts, "GetNamespaceReplicationMessagesResponse/Messages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/HistoryTaskAttributes/HistoryTaskAttributes", x1); err != nil {
 						return err
 					}
 				}
 			case *serverapireplication.ReplicationTask_SyncActivityTaskAttributes:
 				x1 := oneof.SyncActivityTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					y2 := x1.GetDetails()
 					if err := visitMessage(ctx, opts, y2); err != nil {
 						return err
@@ -920,8 +871,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			case *serverapireplication.ReplicationTask_SyncVersionedTransitionTaskAttributes:
 				x1 := oneof.SyncVersionedTransitionTaskAttributes
 				{
-					ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-					ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+					ctx := withTaskExecution(ctx, opts, x1)
 					y2 := x1.GetVersionedTransitionArtifact()
 					for _, item2 := range y2.GetEventBatches() {
 						if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -930,7 +880,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					}
 					y3 := y2.GetNewRunInfo()
 					{
-						ctx := withNewRunScope(ctx, opts, y3.GetRunId())
+						ctx := withNewRun(ctx, opts, y3.GetRunId())
 						y4 := y3.GetEventBatch()
 						if err := visitEventBlob(ctx, opts, y4); err != nil {
 							return err
@@ -941,8 +891,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						x2 := oneof.SyncWorkflowStateMutationAttributes
 						y4 := x2.GetStateMutation()
 						{
-							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							ctx = withStateExecution(ctx, opts, y4.GetExecutionInfo().GetNamespaceId(), y4.GetExecutionInfo().GetWorkflowId(), y4.GetExecutionState().GetRunId())
+							ctx := withStateExecution(ctx, opts, y4.GetExecutionInfo(), y4.GetExecutionState())
 							y5 := y4.GetExecutionInfo()
 							{
 								ctx := withNamespaceID(ctx, y5.GetNamespaceId())
@@ -1022,8 +971,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						x2 := oneof.SyncWorkflowStateSnapshotAttributes
 						y4 := x2.GetState()
 						{
-							ctx := withNamespaceID(ctx, y4.GetExecutionInfo().GetNamespaceId())
-							ctx = withStateExecution(ctx, opts, y4.GetExecutionInfo().GetNamespaceId(), y4.GetExecutionInfo().GetWorkflowId(), y4.GetExecutionState().GetRunId())
+							ctx := withStateExecution(ctx, opts, y4.GetExecutionInfo(), y4.GetExecutionState())
 							for _, val1 := range y4.GetActivityInfos() {
 								y5 := val1.GetLastHeartbeatDetails()
 								if err := visitMessage(ctx, opts, y5); err != nil {
@@ -1104,8 +1052,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				x1 := oneof.SyncWorkflowStateTaskAttributes
 				y2 := x1.GetWorkflowState()
 				{
-					ctx := withNamespaceID(ctx, y2.GetExecutionInfo().GetNamespaceId())
-					ctx = withStateExecution(ctx, opts, y2.GetExecutionInfo().GetNamespaceId(), y2.GetExecutionInfo().GetWorkflowId(), y2.GetExecutionState().GetRunId())
+					ctx := withStateExecution(ctx, opts, y2.GetExecutionInfo(), y2.GetExecutionState())
 					for _, val1 := range y2.GetActivityInfos() {
 						y3 := val1.GetLastHeartbeatDetails()
 						if err := visitMessage(ctx, opts, y3); err != nil {
@@ -1193,8 +1140,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				case *serverapireplication.ReplicationTask_BackfillHistoryTaskAttributes:
 					x1 := oneof.BackfillHistoryTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-						ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+						ctx := withTaskExecution(ctx, opts, x1)
 						for _, item2 := range x1.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
 								return err
@@ -1202,7 +1148,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 						y1 := x1.GetNewRunInfo()
 						{
-							ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+							ctx := withNewRun(ctx, opts, y1.GetRunId())
 							y2 := y1.GetEventBatch()
 							if err := visitEventBlob(ctx, opts, y2); err != nil {
 								return err
@@ -1212,27 +1158,15 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 					x1 := oneof.HistoryTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-						ctx = withHistoryExecution(ctx, opts, x1)
-						y1 := x1.GetEvents()
-						if err := visitEventBlob(ctx, opts, y1); err != nil {
-							return err
-						}
-						for _, item2 := range x1.GetEventsBatches() {
-							if err := visitEventBlob(ctx, opts, item2); err != nil {
-								return err
-							}
-						}
-						y2 := x1.GetNewRunEvents()
-						if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
+						ctx := withTaskExecution(ctx, opts, x1)
+						if err := visitHistoryTask(ctx, opts, "GetReplicationMessagesResponse/ShardMessages/ReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/HistoryTaskAttributes/HistoryTaskAttributes", x1); err != nil {
 							return err
 						}
 					}
 				case *serverapireplication.ReplicationTask_SyncActivityTaskAttributes:
 					x1 := oneof.SyncActivityTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-						ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+						ctx := withTaskExecution(ctx, opts, x1)
 						y1 := x1.GetDetails()
 						if err := visitMessage(ctx, opts, y1); err != nil {
 							return err
@@ -1254,8 +1188,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				case *serverapireplication.ReplicationTask_SyncVersionedTransitionTaskAttributes:
 					x1 := oneof.SyncVersionedTransitionTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x1.GetNamespaceId())
-						ctx = withExecutionScope(ctx, opts, x1.GetNamespaceId(), x1.GetWorkflowId(), x1.GetRunId())
+						ctx := withTaskExecution(ctx, opts, x1)
 						y1 := x1.GetVersionedTransitionArtifact()
 						for _, item2 := range y1.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -1264,7 +1197,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 						y2 := y1.GetNewRunInfo()
 						{
-							ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+							ctx := withNewRun(ctx, opts, y2.GetRunId())
 							y3 := y2.GetEventBatch()
 							if err := visitEventBlob(ctx, opts, y3); err != nil {
 								return err
@@ -1275,8 +1208,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							x2 := oneof.SyncWorkflowStateMutationAttributes
 							y3 := x2.GetStateMutation()
 							{
-								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 								y4 := y3.GetExecutionInfo()
 								{
 									ctx := withNamespaceID(ctx, y4.GetNamespaceId())
@@ -1356,8 +1288,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							x2 := oneof.SyncWorkflowStateSnapshotAttributes
 							y3 := x2.GetState()
 							{
-								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 								for _, val2 := range y3.GetActivityInfos() {
 									y4 := val2.GetLastHeartbeatDetails()
 									if err := visitMessage(ctx, opts, y4); err != nil {
@@ -1438,8 +1369,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x1 := oneof.SyncWorkflowStateTaskAttributes
 					y1 := x1.GetWorkflowState()
 					{
-						ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-						ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
+						ctx := withStateExecution(ctx, opts, y1.GetExecutionInfo(), y1.GetExecutionState())
 						for _, val2 := range y1.GetActivityInfos() {
 							y2 := val2.GetLastHeartbeatDetails()
 							if err := visitMessage(ctx, opts, y2); err != nil {
@@ -1570,8 +1500,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				case *serverapireplication.ReplicationTask_BackfillHistoryTaskAttributes:
 					x2 := oneof.BackfillHistoryTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
-						ctx = withExecutionScope(ctx, opts, x2.GetNamespaceId(), x2.GetWorkflowId(), x2.GetRunId())
+						ctx := withTaskExecution(ctx, opts, x2)
 						for _, item2 := range x2.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
 								return err
@@ -1579,7 +1508,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 						y1 := x2.GetNewRunInfo()
 						{
-							ctx := withNewRunScope(ctx, opts, y1.GetRunId())
+							ctx := withNewRun(ctx, opts, y1.GetRunId())
 							y2 := y1.GetEventBatch()
 							if err := visitEventBlob(ctx, opts, y2); err != nil {
 								return err
@@ -1589,27 +1518,15 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				case *serverapireplication.ReplicationTask_HistoryTaskAttributes:
 					x2 := oneof.HistoryTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
-						ctx = withHistoryExecution(ctx, opts, x2)
-						y1 := x2.GetEvents()
-						if err := visitEventBlob(ctx, opts, y1); err != nil {
-							return err
-						}
-						for _, item2 := range x2.GetEventsBatches() {
-							if err := visitEventBlob(ctx, opts, item2); err != nil {
-								return err
-							}
-						}
-						y2 := x2.GetNewRunEvents()
-						if err := visitHistoryNewRun(ctx, opts, y2); err != nil {
+						ctx := withTaskExecution(ctx, opts, x2)
+						if err := visitHistoryTask(ctx, opts, "StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/HistoryTaskAttributes/HistoryTaskAttributes", x2); err != nil {
 							return err
 						}
 					}
 				case *serverapireplication.ReplicationTask_SyncActivityTaskAttributes:
 					x2 := oneof.SyncActivityTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
-						ctx = withExecutionScope(ctx, opts, x2.GetNamespaceId(), x2.GetWorkflowId(), x2.GetRunId())
+						ctx := withTaskExecution(ctx, opts, x2)
 						y1 := x2.GetDetails()
 						if err := visitMessage(ctx, opts, y1); err != nil {
 							return err
@@ -1631,8 +1548,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 				case *serverapireplication.ReplicationTask_SyncVersionedTransitionTaskAttributes:
 					x2 := oneof.SyncVersionedTransitionTaskAttributes
 					{
-						ctx := withNamespaceID(ctx, x2.GetNamespaceId())
-						ctx = withExecutionScope(ctx, opts, x2.GetNamespaceId(), x2.GetWorkflowId(), x2.GetRunId())
+						ctx := withTaskExecution(ctx, opts, x2)
 						y1 := x2.GetVersionedTransitionArtifact()
 						for _, item2 := range y1.GetEventBatches() {
 							if err := visitEventBlob(ctx, opts, item2); err != nil {
@@ -1641,7 +1557,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 						}
 						y2 := y1.GetNewRunInfo()
 						{
-							ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+							ctx := withNewRun(ctx, opts, y2.GetRunId())
 							y3 := y2.GetEventBatch()
 							if err := visitEventBlob(ctx, opts, y3); err != nil {
 								return err
@@ -1652,8 +1568,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							x3 := oneof.SyncWorkflowStateMutationAttributes
 							y3 := x3.GetStateMutation()
 							{
-								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 								y4 := y3.GetExecutionInfo()
 								{
 									ctx := withNamespaceID(ctx, y4.GetNamespaceId())
@@ -1733,8 +1648,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 							x3 := oneof.SyncWorkflowStateSnapshotAttributes
 							y3 := x3.GetState()
 							{
-								ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-								ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+								ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 								for _, val1 := range y3.GetActivityInfos() {
 									y4 := val1.GetLastHeartbeatDetails()
 									if err := visitMessage(ctx, opts, y4); err != nil {
@@ -1815,8 +1729,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 					x2 := oneof.SyncWorkflowStateTaskAttributes
 					y1 := x2.GetWorkflowState()
 					{
-						ctx := withNamespaceID(ctx, y1.GetExecutionInfo().GetNamespaceId())
-						ctx = withStateExecution(ctx, opts, y1.GetExecutionInfo().GetNamespaceId(), y1.GetExecutionInfo().GetWorkflowId(), y1.GetExecutionState().GetRunId())
+						ctx := withStateExecution(ctx, opts, y1.GetExecutionInfo(), y1.GetExecutionState())
 						for _, val1 := range y1.GetActivityInfos() {
 							y2 := val1.GetLastHeartbeatDetails()
 							if err := visitMessage(ctx, opts, y2); err != nil {
@@ -1907,7 +1820,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 		}
 		y2 := y1.GetNewRunInfo()
 		{
-			ctx := withNewRunScope(ctx, opts, y2.GetRunId())
+			ctx := withNewRun(ctx, opts, y2.GetRunId())
 			y3 := y2.GetEventBatch()
 			if err := visitEventBlob(ctx, opts, y3); err != nil {
 				return err
@@ -1918,8 +1831,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			x1 := oneof.SyncWorkflowStateMutationAttributes
 			y3 := x1.GetStateMutation()
 			{
-				ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-				ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+				ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 				y4 := y3.GetExecutionInfo()
 				{
 					ctx := withNamespaceID(ctx, y4.GetNamespaceId())
@@ -1999,8 +1911,7 @@ func visitAdminPayloads(ctx context.Context, vAny any, opts AdminVisitOptions) e
 			x1 := oneof.SyncWorkflowStateSnapshotAttributes
 			y3 := x1.GetState()
 			{
-				ctx := withNamespaceID(ctx, y3.GetExecutionInfo().GetNamespaceId())
-				ctx = withStateExecution(ctx, opts, y3.GetExecutionInfo().GetNamespaceId(), y3.GetExecutionInfo().GetWorkflowId(), y3.GetExecutionState().GetRunId())
+				ctx := withStateExecution(ctx, opts, y3.GetExecutionInfo(), y3.GetExecutionState())
 				for _, val1 := range y3.GetActivityInfos() {
 					y4 := val1.GetLastHeartbeatDetails()
 					if err := visitMessage(ctx, opts, y4); err != nil {

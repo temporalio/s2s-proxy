@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	commonpb "go.temporal.io/api/common/v1"
@@ -12,7 +13,6 @@ import (
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	"go.temporal.io/server/common/cache"
 	"go.temporal.io/server/common/payload"
-	"go.temporal.io/server/common/persistence/serialization"
 	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/common/searchattribute/sadefs"
 	"golang.org/x/sync/semaphore"
@@ -55,19 +55,25 @@ func newExecutionClassifier(lifetime context.Context, client rawHistoryReader) *
 	}
 }
 
-func (c *executionClassifier) Classify(ctx context.Context, key interceptor.ExecutionKey, start *historypb.HistoryEvent) (interceptor.ExecutionClass, error) {
+func (c *executionClassifier) shouldPreserve(ctx context.Context, key interceptor.ExecutionKey, start *historypb.HistoryEvent) (bool, error) {
+	class, err := c.classify(ctx, key, start)
+	if err != nil || class == "" {
+		return false, err
+	}
+	metrics.EncryptionExecutionExemptions.WithLabelValues(class).Inc()
+	return true, nil
+}
+
+func (c *executionClassifier) classify(ctx context.Context, key interceptor.ExecutionKey, start *historypb.HistoryEvent) (string, error) {
 	if start != nil {
 		class, err := classifyExecutionStart(start)
 		if err == nil {
 			c.cache.Put(key, class)
-			recordExecutionExemption(class)
 		}
 		return class, err
 	}
 	if cached := c.cache.Get(key); cached != nil {
-		class := cached.(interceptor.ExecutionClass)
-		recordExecutionExemption(class)
-		return class, nil
+		return cached.(string), nil
 	}
 
 	done := c.lookups.DoChan(fmt.Sprintf("%q/%q/%q", key.NamespaceID, key.WorkflowID, key.RunID), func() (any, error) {
@@ -87,13 +93,11 @@ func (c *executionClassifier) Classify(ctx context.Context, key interceptor.Exec
 		if result.Err != nil {
 			return "", result.Err
 		}
-		class := result.Val.(interceptor.ExecutionClass)
-		recordExecutionExemption(class)
-		return class, nil
+		return result.Val.(string), nil
 	}
 }
 
-func (c *executionClassifier) lookup(ctx context.Context, key interceptor.ExecutionKey) (_ interceptor.ExecutionClass, err error) {
+func (c *executionClassifier) lookup(ctx context.Context, key interceptor.ExecutionKey) (_ string, err error) {
 	// A shared lookup keeps the caller's credentials and is bounded by the
 	// connection lifetime and its own deadline.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), executionLookupTimeout)
@@ -118,7 +122,7 @@ func (c *executionClassifier) lookup(ctx context.Context, key interceptor.Execut
 	// Use the same first-batch request as the server's state replicator.
 	outgoing, _ := metadata.FromOutgoingContext(ctx)
 	outgoing = outgoing.Copy()
-	outgoing.Set("xdc-redirection", "false")
+	outgoing.Set(DCRedirectionContextHeaderName, "false")
 	resp, err := c.client.GetWorkflowExecutionRawHistoryV2(
 		metadata.NewOutgoingContext(ctx, outgoing),
 		&adminservice.GetWorkflowExecutionRawHistoryV2Request{
@@ -135,31 +139,30 @@ func (c *executionClassifier) lookup(ctx context.Context, key interceptor.Execut
 	if len(batches) == 0 {
 		return "", errors.New("replication execution has no first history batch")
 	}
-	events, err := serialization.NewSerializer().DeserializeEvents(batches[0])
+	start, err := interceptor.DecodeHistoryStart(batches[0])
 	if err != nil {
 		return "", fmt.Errorf("decode replication execution start: %w", err)
 	}
-	if len(events) == 0 {
-		return "", errors.New("replication execution has an empty first history batch")
-	}
-	return classifyExecutionStart(events[0])
+	return classifyExecutionStart(start)
 }
 
 type systemWorkflow struct {
-	class    interceptor.ExecutionClass
-	division string
+	class     string
+	divisions []string
 }
 
 var systemWorkflows = map[string]systemWorkflow{
-	"temporal-sys-scheduler-workflow":                 {"scheduler", "TemporalScheduler"},
-	"temporal-sys-dummy-workflow":                     {"scheduler_sentinel", "TemporalSchedulerSentinel"},
-	"temporal-sys-batch-workflow":                     {"batch", "TemporalBatcher"},
-	"temporal-sys-batch-workflow-protobuf":            {"batch", "TemporalBatcher"},
-	"temporal-sys-worker-deployment-workflow":         {"worker_deployment", "TemporalWorkerDeployment"},
-	"temporal-sys-worker-deployment-version-workflow": {"worker_deployment_version", "TemporalWorkerDeployment"},
+	"temporal-sys-scheduler-workflow":                 {"scheduler", []string{"TemporalScheduler"}},
+	"temporal-sys-dummy-workflow":                     {"scheduler_sentinel", []string{"TemporalSchedulerSentinel"}},
+	"temporal-sys-batch-workflow":                     {"batch", []string{"TemporalBatcher", "TemporalAdminBatcher"}},
+	"temporal-sys-batch-workflow-protobuf":            {"batch", []string{"TemporalBatcher", "TemporalAdminBatcher"}},
+	"temporal-sys-worker-deployment-workflow":         {"worker_deployment", []string{"TemporalWorkerDeployment"}},
+	"temporal-sys-worker-deployment-version-workflow": {"worker_deployment_version", []string{"TemporalWorkerDeployment"}},
 }
 
-func classifyExecutionStart(event *historypb.HistoryEvent) (interceptor.ExecutionClass, error) {
+// classifyExecutionStart relies on the source having reserved its per-namespace
+// worker task queue when the run was created.
+func classifyExecutionStart(event *historypb.HistoryEvent) (string, error) {
 	start := event.GetWorkflowExecutionStartedEventAttributes()
 	if event.GetEventId() != 1 || event.GetEventType() != enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED || start == nil || start.GetWorkflowType().GetName() == "" {
 		return "", errors.New("replication execution is missing a valid start event")
@@ -173,14 +176,8 @@ func classifyExecutionStart(event *historypb.HistoryEvent) (interceptor.Executio
 	if value == nil || payload.Decode(value, &division) != nil {
 		return "", nil
 	}
-	if division == workflow.division || (workflow.class == "batch" && division == "TemporalAdminBatcher") {
+	if slices.Contains(workflow.divisions, division) {
 		return workflow.class, nil
 	}
 	return "", nil
-}
-
-func recordExecutionExemption(class interceptor.ExecutionClass) {
-	if class != "" {
-		metrics.EncryptionExecutionExemptions.WithLabelValues(string(class)).Inc()
-	}
 }

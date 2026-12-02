@@ -19,8 +19,8 @@ import (
 
 // AdminVisitOptions configures a visit over an admin service message.
 type AdminVisitOptions struct {
-	// ExecutionClassifier enables preserving system payloads on replication responses.
-	ExecutionClassifier ExecutionClassifier
+	// PreserveExecution enables preserving system payloads on replication responses.
+	PreserveExecution ExecutionPreserver
 	// PayloadOptions is passed to proxy.VisitPayloads for every public API message
 	// reached, and its Visitor is called directly for payloads held by
 	// server-internal messages. SkipSearchAttributes applies to both.
@@ -117,15 +117,16 @@ func visitMessage(ctx context.Context, opts AdminVisitOptions, m proto.Message) 
 		return nil
 	}
 
+	if preserve, err := preserveExecution(ctx, opts, nil); preserve || err != nil {
+		return err
+	}
 	return visitPublic(ctx, opts, m)
 }
 
 // visitPublic visits m's payloads, and its failures when opts has failure work,
-// in the order opts asks for.
+// in the order opts asks for. Callers must first check whether the execution
+// should be preserved.
 func visitPublic(ctx context.Context, opts AdminVisitOptions, m proto.Message) error {
-	if preserve, err := preserveExecution(ctx, opts, nil); preserve || err != nil {
-		return err
-	}
 	payloads := func() error { return proxy.VisitPayloads(ctx, m, *opts.PayloadOptions) }
 	if opts.FailureOptions == nil {
 		return payloads()
@@ -185,6 +186,19 @@ func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.Da
 	blob.EncodingType = out.GetEncodingType()
 	blob.Data = out.GetData()
 	return nil
+}
+
+// DecodeHistoryStart reads the first event from a run's first history batch,
+// applying the same legacy UTF-8 repair as the replication visitor.
+func DecodeHistoryStart(blob *common.DataBlob) (*history.HistoryEvent, error) {
+	events, _, err := decodeEventBlob(blob)
+	if err != nil {
+		return nil, err
+	}
+	if len(events) == 0 {
+		return nil, errors.New("replication execution has an empty first history batch")
+	}
+	return events[0], nil
 }
 
 // decodeEventBlob shares legacy UTF-8 handling with new-run identity resolution.

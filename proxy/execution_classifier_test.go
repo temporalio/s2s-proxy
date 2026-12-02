@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
+	failurepb "go.temporal.io/api/failure/v1"
 	historypb "go.temporal.io/api/history/v1"
 	taskqueuepb "go.temporal.io/api/taskqueue/v1"
 	adminservice "go.temporal.io/server/api/adminservice/v1"
@@ -41,7 +43,7 @@ func TestClassifyExecutionStart(t *testing.T) {
 	for _, tc := range []struct {
 		workflowType string
 		division     string
-		class        interceptor.ExecutionClass
+		class        string
 	}{
 		{"temporal-sys-scheduler-workflow", "TemporalScheduler", "scheduler"},
 		{"temporal-sys-dummy-workflow", "TemporalSchedulerSentinel", "scheduler_sentinel"},
@@ -89,7 +91,7 @@ func TestExecutionClassifierCachesExactRunsAndRetriesReads(t *testing.T) {
 	reader := historyReaderFunc(func(ctx context.Context, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
 		requests = append(requests, req)
 		md, _ := metadata.FromOutgoingContext(ctx)
-		redirection = md.Get("xdc-redirection")
+		redirection = md.Get(DCRedirectionContextHeaderName)
 		if len(requests) == 1 {
 			return nil, errors.New("temporarily unavailable")
 		}
@@ -97,12 +99,12 @@ func TestExecutionClassifierCachesExactRunsAndRetriesReads(t *testing.T) {
 	})
 
 	c := newExecutionClassifier(t.Context(), reader)
-	_, err = c.Classify(t.Context(), key, nil)
+	_, err = c.classify(t.Context(), key, nil)
 	require.ErrorContains(t, err, "temporarily unavailable")
 	for range 2 {
-		class, err := c.Classify(t.Context(), key, nil)
+		class, err := c.classify(t.Context(), key, nil)
 		require.NoError(t, err)
-		require.Equal(t, interceptor.ExecutionClass("scheduler"), class)
+		require.Equal(t, "scheduler", class)
 	}
 	require.Len(t, requests, 2)
 	require.Equal(t, []string{"false"}, redirection)
@@ -115,13 +117,45 @@ func TestExecutionClassifierCachesExactRunsAndRetriesReads(t *testing.T) {
 	}, requests[1])
 
 	key.RunID = "successor"
-	class, err := c.Classify(t.Context(), key, executionStart("application", "application-queue", ""))
+	class, err := c.classify(t.Context(), key, executionStart("application", "application-queue", ""))
 	require.NoError(t, err)
 	require.Empty(t, class)
-	class, err = c.Classify(t.Context(), key, nil)
+	class, err = c.classify(t.Context(), key, nil)
 	require.NoError(t, err)
 	require.Empty(t, class)
 	require.Len(t, requests, 2, "trusted start and ordinary cached result require no RPC")
+}
+
+func TestExecutionClassifierDecodesLegacyHistoryOnColdLookup(t *testing.T) {
+	const message = "legacy failure message"
+	start := executionStart("application", "application-queue", "")
+	serializer := serialization.NewSerializer()
+	blob, err := serializer.SerializeEvents([]*historypb.HistoryEvent{
+		start,
+		{
+			EventId:   2,
+			EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED,
+			Attributes: &historypb.HistoryEvent_WorkflowExecutionFailedEventAttributes{
+				WorkflowExecutionFailedEventAttributes: &historypb.WorkflowExecutionFailedEventAttributes{
+					Failure: &failurepb.Failure{Message: message},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	// Older servers could store invalid UTF-8 in failure text.
+	blob.Data = bytes.Replace(blob.Data, []byte(message), []byte("\xff"+message[1:]), 1)
+	_, err = serializer.DeserializeEvents(blob)
+	require.ErrorContains(t, err, "invalid UTF-8")
+
+	reader := historyReaderFunc(func(context.Context, *adminservice.GetWorkflowExecutionRawHistoryV2Request) (*adminservice.GetWorkflowExecutionRawHistoryV2Response, error) {
+		return &adminservice.GetWorkflowExecutionRawHistoryV2Response{HistoryBatches: []*commonpb.DataBlob{blob}}, nil
+	})
+	classifier := newExecutionClassifier(t.Context(), reader)
+	key := interceptor.ExecutionKey{NamespaceID: "ns", WorkflowID: "workflow", RunID: "legacy"}
+	preserve, err := classifier.shouldPreserve(t.Context(), key, nil)
+	require.NoError(t, err)
+	require.False(t, preserve)
 }
 
 func TestExecutionClassifierKeepsSharedLookupAfterCallerCancels(t *testing.T) {
@@ -147,7 +181,7 @@ func TestExecutionClassifierKeepsSharedLookupAfterCallerCancels(t *testing.T) {
 	defer cancel()
 	first := make(chan error, 1)
 	go func() {
-		_, err := c.Classify(firstCtx, key, nil)
+		_, err := c.classify(firstCtx, key, nil)
 		first <- err
 	}()
 	<-lookupStarted
@@ -155,7 +189,7 @@ func TestExecutionClassifierKeepsSharedLookupAfterCallerCancels(t *testing.T) {
 	require.ErrorIs(t, <-first, context.Canceled)
 
 	close(releaseLookup)
-	class, err := c.Classify(t.Context(), key, nil)
+	class, err := c.classify(t.Context(), key, nil)
 	require.NoError(t, err)
 	require.Empty(t, class)
 	require.Empty(t, lookupStarted, "the next caller shares the same lookup or its cached result")

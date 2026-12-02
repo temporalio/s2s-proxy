@@ -16,23 +16,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type classifyFunc func(ExecutionKey, *history.HistoryEvent) (ExecutionClass, error)
-
-func (f classifyFunc) Classify(_ context.Context, key ExecutionKey, start *history.HistoryEvent) (ExecutionClass, error) {
-	return f(key, start)
-}
-
 func TestAdminEncryptorPreservesMixedReplicationRuns(t *testing.T) {
 	cfg := reverseConfig(&fakeVault{})
 	cfg.EncodeFailures = true
 	var keys []ExecutionKey
-	cfg.Executions = classifyFunc(func(key ExecutionKey, _ *history.HistoryEvent) (ExecutionClass, error) {
+	cfg.PreserveExecution = func(_ context.Context, key ExecutionKey, _ *history.HistoryEvent) (bool, error) {
 		keys = append(keys, key)
 		if key.RunID == "system" {
-			return "scheduler", nil
+			return true, nil
 		}
-		return "", nil
-	})
+		return false, nil
+	}
 	encryptor := requireAdminEncryptor(t, cfg)
 
 	system, ordinary := activityTaskIn("ns", payloads("system input")), activityTaskIn("ns", payloads("ordinary input"))
@@ -54,57 +48,77 @@ func TestAdminEncryptorPreservesMixedReplicationRuns(t *testing.T) {
 	require.Equal(t, "Encoded failure", ordinary.GetSyncActivityTaskAttributes().GetLastFailure().GetMessage())
 }
 
-func TestAdminEncryptorScopesLegacySuccessorSeparately(t *testing.T) {
-	cfg := reverseConfig(&fakeVault{})
-	var keys []ExecutionKey
-	cfg.Executions = classifyFunc(func(key ExecutionKey, start *history.HistoryEvent) (ExecutionClass, error) {
-		keys = append(keys, key)
-		if key.RunID == "successor" {
-			require.EqualValues(t, 1, start.GetEventId())
-			return "scheduler", nil
-		}
-		return "", nil
-	})
-	encryptor := requireAdminEncryptor(t, cfg)
+func TestAdminEncryptorScopesSuccessorSeparately(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		batched       bool
+		explicitRunID string
+	}{
+		{name: "legacy events"},
+		{name: "legacy event batches", batched: true},
+		{name: "explicit run ID", explicitRunID: "successor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := reverseConfig(&fakeVault{})
+			var keys []ExecutionKey
+			cfg.PreserveExecution = func(_ context.Context, key ExecutionKey, start *history.HistoryEvent) (bool, error) {
+				keys = append(keys, key)
+				if key.RunID == "successor" {
+					require.EqualValues(t, 1, start.GetEventId())
+					return true, nil
+				}
+				return false, nil
+			}
+			encryptor := requireAdminEncryptor(t, cfg)
 
-	previous, err := serializer.SerializeEvents([]*history.HistoryEvent{{
-		EventId:   15,
-		EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW,
-		Attributes: &history.HistoryEvent_WorkflowExecutionContinuedAsNewEventAttributes{
-			WorkflowExecutionContinuedAsNewEventAttributes: &history.WorkflowExecutionContinuedAsNewEventAttributes{
-				NewExecutionRunId: "successor",
-				Input:             payloads("predecessor"),
-			},
-		},
-	}})
-	require.NoError(t, err)
-	next := eventBlob(t, payloads("successor"))
-	want := proto.Clone(next)
-	task := &replication.ReplicationTask{
-		Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
-			HistoryTaskAttributes: &replication.HistoryTaskAttributes{
-				NamespaceId: "ns", WorkflowId: "workflow", RunId: "previous", Events: previous, NewRunEvents: next,
-			},
-		},
+			continuedRunID := "successor"
+			if tc.explicitRunID != "" {
+				continuedRunID = ""
+			}
+			previous, err := serializer.SerializeEvents([]*history.HistoryEvent{{
+				EventId:   15,
+				EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW,
+				Attributes: &history.HistoryEvent_WorkflowExecutionContinuedAsNewEventAttributes{
+					WorkflowExecutionContinuedAsNewEventAttributes: &history.WorkflowExecutionContinuedAsNewEventAttributes{
+						NewExecutionRunId: continuedRunID,
+						Input:             payloads("predecessor"),
+					},
+				},
+			}})
+			require.NoError(t, err)
+			next := eventBlob(t, payloads("successor"))
+			want := proto.Clone(next)
+			attrs := &replication.HistoryTaskAttributes{
+				NamespaceId: "ns", WorkflowId: "workflow", RunId: "previous",
+				NewRunEvents: next, NewRunId: tc.explicitRunID,
+			}
+			if tc.batched {
+				attrs.EventsBatches = []*common.DataBlob{eventBlob(t, payloads("first batch")), previous}
+			} else {
+				attrs.Events = previous
+			}
+			reply := dlqReply(&replication.ReplicationTask{
+				Attributes: &replication.ReplicationTask_HistoryTaskAttributes{HistoryTaskAttributes: attrs},
+			})
+			require.NoError(t, adminCall(t, encryptor.Unary, new(adminservice.GetDLQReplicationMessagesRequest), reply, func() error { return nil }))
+			require.Equal(t, []ExecutionKey{{"ns", "workflow", "previous"}, {"ns", "workflow", "successor"}}, keys)
+			require.True(t, proto.Equal(want, next))
+			events, err := serializer.DeserializeEvents(previous)
+			require.NoError(t, err)
+			require.Equal(t, 1, sealedCount(events[0].GetWorkflowExecutionContinuedAsNewEventAttributes().GetInput()))
+		})
 	}
-	reply := dlqReply(task)
-	require.NoError(t, adminCall(t, encryptor.Unary, new(adminservice.GetDLQReplicationMessagesRequest), reply, func() error { return nil }))
-	require.Equal(t, []ExecutionKey{{"ns", "workflow", "previous"}, {"ns", "workflow", "successor"}}, keys)
-	require.True(t, proto.Equal(want, next))
-	events, err := serializer.DeserializeEvents(previous)
-	require.NoError(t, err)
-	require.Equal(t, 1, sealedCount(events[0].GetWorkflowExecutionContinuedAsNewEventAttributes().GetInput()))
 }
 
 func TestAdminEncryptorUsesRepairIdentityAndRejectsUnresolvedState(t *testing.T) {
 	cfg := reverseConfig(&fakeVault{})
 	exact := ExecutionKey{"ns", "workflow", "run"}
-	cfg.Executions = classifyFunc(func(key ExecutionKey, _ *history.HistoryEvent) (ExecutionClass, error) {
+	cfg.PreserveExecution = func(_ context.Context, key ExecutionKey, _ *history.HistoryEvent) (bool, error) {
 		if key != exact {
-			return "", errors.New("execution not found")
+			return false, errors.New("execution not found")
 		}
-		return "scheduler", nil
-	})
+		return true, nil
+	}
 	encryptor := requireAdminEncryptor(t, cfg)
 	execution := &common.WorkflowExecution{WorkflowId: exact.WorkflowID, RunId: exact.RunID}
 
@@ -134,6 +148,18 @@ func TestAdminEncryptorUsesRepairIdentityAndRejectsUnresolvedState(t *testing.T)
 	wantState := proto.Clone(state)
 	require.NoError(t, adminCall(t, encryptor.Unary, stateRequest, stateReply, func() error { return nil }))
 	require.True(t, proto.Equal(wantState, state))
+
+	// The source chooses the current run when no run ID was requested. The
+	// selected identity applies to the artifact's history as well as its state.
+	stateRequest.Execution = &common.WorkflowExecution{WorkflowId: exact.WorkflowID}
+	batch := eventBlob(t, payloads("state artifact history"))
+	wantBatch := proto.Clone(batch)
+	stateReply.VersionedTransitionArtifact.EventBatches = []*common.DataBlob{batch}
+	require.NoError(t, adminCall(t, encryptor.Unary, stateRequest, stateReply, func() error { return nil }))
+	require.True(t, proto.Equal(wantBatch, batch))
+	require.True(t, proto.Equal(wantState, state))
+	stateRequest.Execution = execution
+
 	state.ExecutionState.RunId = "different"
 	err := adminCall(t, encryptor.Unary, stateRequest, stateReply, func() error { return nil })
 	requireGenericVisitError(t, err, "no exact execution identity")

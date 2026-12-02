@@ -342,9 +342,9 @@ func newEncryptors(
 		names = newNamespaceNames(workflowservice.NewWorkflowServiceClient(local))
 	}
 
-	var executions interceptor.ExecutionClassifier
+	var preserveExecution interceptor.ExecutionPreserver
 	if cfg.Enabled {
-		executions = newExecutionClassifier(lifetime, adminservice.NewAdminServiceClient(local))
+		preserveExecution = newExecutionClassifier(lifetime, adminservice.NewAdminServiceClient(local)).shouldPreserve
 	}
 
 	side := func(reverse bool) (connEncryptors, error) {
@@ -365,7 +365,7 @@ func newEncryptors(
 
 		admin, err := interceptor.NewAdminEncryptor(interceptor.AdminEncryptorConfig{
 			EncryptorConfig:      ec,
-			Executions:           executions,
+			PreserveExecution:    preserveExecution,
 			AllowOpaquePlaintext: cfg.AllowOpaquePlaintext,
 			Observer:             observer,
 			Namespaces:           names,

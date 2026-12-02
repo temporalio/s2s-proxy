@@ -89,11 +89,16 @@ in-flight as it migrates.
 
 ### Payload encryption during migration
 
-With sealing enabled, replication replies preserve the source payload and failure encodings
-of verified server-owned schedulers, schedule reservations, batch jobs, and worker deployments
-and versions. This includes customer data embedded in those runs. The destination can store
-any of that data that was readable at the source in readable form. The existing sealing
-policy covers ordinary workflows, opaque state, and public Workflow and Operator API traffic.
+With sealing enabled, the proxy uses each run's stored start event to identify schedulers,
+schedule reservations, batch jobs, and worker deployments and versions whose payload and
+failure encodings it preserves in replication replies. This includes embedded customer data
+that was readable at the source. The existing sealing policy covers other runs, opaque
+state, and public Workflow and Operator API traffic.
+
+Before enabling this image on a sealing proxy, confirm that each possible source reserved
+its internal worker task queue when the histories being migrated were created. Older servers
+did not enforce that reservation, and an upgrade cannot establish the origin of existing
+or imported histories. Hold rollout for sources whose history provenance cannot be confirmed.
 
 Before handing over a namespace, use a fresh destination and compare its local view against
 the source at a known replication cutoff. Verify that the expected system runs are present,
