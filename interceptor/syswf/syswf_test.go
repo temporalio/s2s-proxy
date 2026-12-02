@@ -13,14 +13,14 @@ func TestFor(t *testing.T) {
 		want string // the policy's name, "" for an ordinary run
 		err  bool
 	}{
-		"ordinary":                  {ExecutionInfo{NamespaceID: "ns", WorkflowID: "wf"}, "", false},
-		"no identity":               {ExecutionInfo{}, "", false},
-		"system namespace":          {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "temporal-sys-tq-scanner"}, "system namespace", false},
-		"system namespace, no ID":   {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "wf"}, "", false},
-		"scheduler":                 {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-scheduler:s"}, "scheduler", false},
-		"worker deployment":         {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment:d"}, "worker deployment", false},
-		"worker deployment version": {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment-version:d:b"}, "worker deployment", false},
-		"unknown system workflow":   {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-unknown:x"}, "", true},
+		"ordinary":                         {ExecutionInfo{NamespaceID: "ns", WorkflowID: "wf"}, "", false},
+		"no identity":                      {ExecutionInfo{}, "", false},
+		"system workflow namespace":        {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "temporal-sys-tq-scanner"}, "system workflow namespace", false},
+		"system workflow namespace, no ID": {ExecutionInfo{NamespaceID: primitives.SystemNamespaceID, WorkflowID: "wf"}, "", true},
+		"scheduler":                        {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-scheduler:s"}, "scheduler", false},
+		"worker deployment":                {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment:d"}, "worker deployment", false},
+		"worker deployment version":        {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-worker-deployment-version:d:b"}, "worker deployment", false},
+		"unknown system workflow":          {ExecutionInfo{NamespaceID: "ns", WorkflowID: "temporal-sys-unknown:x"}, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := For(tc.info)

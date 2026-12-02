@@ -12,10 +12,11 @@ import (
 	"strings"
 
 	"go.temporal.io/api/common/v1"
+	"go.temporal.io/server/common/primitives"
 )
 
-// systemPrefix starts the workflow ID of everything the server owns.
-const systemPrefix = "temporal-sys-"
+// systemWorkflowPrefix starts the workflow ID of everything the server owns.
+const systemWorkflowPrefix = "temporal-sys-"
 
 type (
 	// Policy is how one known type of system workflow is sealed.
@@ -48,14 +49,15 @@ type (
 // policies is every known type. Adding a type means adding a wf_*.go file and a
 // line here.
 var policies = []Policy{
-	systemNamespace{},
+	systemWorkflowNamespace{},
 	scheduler{},
 	workerDeployment{},
 }
 
 // For returns the policy for the execution described by info, or nil for an
 // ordinary execution. A workflow ID in the server's own ID space that no policy
-// claims is an error.
+// claims is an error, and so is any workflow in the system namespace that none
+// does.
 func For(info ExecutionInfo) (Policy, error) {
 	for _, p := range policies {
 		if p.Match(info) {
@@ -63,7 +65,11 @@ func For(info ExecutionInfo) (Policy, error) {
 		}
 	}
 
-	if strings.HasPrefix(info.WorkflowID, systemPrefix) {
+	if info.NamespaceID == primitives.SystemNamespaceID {
+		return nil, fmt.Errorf("no encryption policy for workflow %q in the system namespace", info.WorkflowID)
+	}
+
+	if strings.HasPrefix(info.WorkflowID, systemWorkflowPrefix) {
 		return nil, fmt.Errorf("no encryption policy for system workflow %q in namespace %q", info.WorkflowID, info.NamespaceID)
 	}
 

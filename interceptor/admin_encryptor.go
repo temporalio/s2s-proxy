@@ -58,8 +58,8 @@ type (
 		// NamespaceObserver hears about namespace IDs that failed to resolve,
 		// whether the payload then failed or fell back. Optional.
 		NamespaceObserver NamespaceObserver
-		// SystemObserver hears about payloads of system workflows. Optional.
-		SystemObserver SystemObserver
+		// SystemWorkflowObserver hears about payloads of system workflows. Optional.
+		SystemWorkflowObserver SystemWorkflowObserver
 		// VisitErrors hears about every unary call or stream failed because a
 		// message could not be sealed or opened, with the full error, which the
 		// caller of a unary call only gets a generic status for. Optional.
@@ -74,11 +74,11 @@ type (
 		StreamVisitFailed(method string, err error)
 	}
 
-	// SystemObserver hears about every group of payloads a system workflow
+	// SystemWorkflowObserver hears about every group of payloads a system workflow
 	// policy handled in place of sealing them whole, so a workflow that was
 	// given one by mistake, or by a user's choice of ID, can be noticed.
-	SystemObserver interface {
-		SystemPayloads(policy, direction, namespaceID, workflowID string)
+	SystemWorkflowObserver interface {
+		SystemWorkflowPayloads(policy, direction, namespaceID, workflowID string)
 	}
 
 	// NamespaceResolver maps a namespace ID to the namespace's local name.
@@ -131,7 +131,7 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		enc := []codecOpt{replicationKey(cipherOpt(cfg.Vault, bind, cfg.Binding))}
 
 		var err error
-		if open, err = newAdminVisit(systemPayloads(visitPayloads(enc, codec.Chain.Decode), true, cfg.SystemObserver), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
+		if open, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, codec.Chain.Decode), true, cfg.SystemWorkflowObserver), visitFailureOpts(restoreFailure), true, openOpaque); err != nil {
 			return nil, err
 		}
 
@@ -142,7 +142,7 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 			}
 
 			sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
-			if seal, err = newAdminVisit(systemPayloads(visitPayloads(enc, sealFn), false, cfg.SystemObserver), systemFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			if seal, err = newAdminVisit(systemWorkflowPayloads(visitPayloads(enc, sealFn), false, cfg.SystemWorkflowObserver), systemWorkflowFailures(encode), false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}
@@ -466,10 +466,10 @@ func namespaceBinder(names NamespaceResolver, label func(string) string, strict 
 	}
 }
 
-// systemPayloads returns a copy of opts that leaves the payloads of system
+// systemWorkflowPayloads returns a copy of opts that leaves the payloads of system
 // executions to their policy. See [syswf.For]. The policy seals what it means
 // to seal, through opts as they were.
-func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs SystemObserver) *proxy.VisitPayloadsOptions {
+func systemWorkflowPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs SystemWorkflowObserver) *proxy.VisitPayloadsOptions {
 	if opts == nil {
 		return nil
 	}
@@ -489,7 +489,7 @@ func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs SystemObser
 			if open {
 				direction = "open"
 			}
-			obs.SystemPayloads(policy.Name(), direction, info.NamespaceID, info.WorkflowID)
+			obs.SystemWorkflowPayloads(policy.Name(), direction, info.NamespaceID, info.WorkflowID)
 		}
 
 		out := make([]*common.Payload, len(ps))
@@ -511,9 +511,9 @@ func systemPayloads(opts *proxy.VisitPayloadsOptions, open bool, obs SystemObser
 	return &wrapped
 }
 
-// systemFailures returns a copy of opts that leaves the failures of system
+// systemWorkflowFailures returns a copy of opts that leaves the failures of system
 // executions as they are when sealing. Opening still restores them.
-func systemFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
+func systemWorkflowFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
 	if opts == nil {
 		return nil
 	}

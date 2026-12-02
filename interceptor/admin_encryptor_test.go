@@ -1042,7 +1042,7 @@ func TestSurfaceUnwrapsAVisitError(t *testing.T) {
 	require.Same(t, plain, surface(plain))
 }
 
-func TestAdminEncryptorSkipsSystemExecutions(t *testing.T) {
+func TestAdminEncryptorSkipsSystemWorkflowExecutions(t *testing.T) {
 	task := func(namespaceID, workflowID string) *replication.ReplicationTask {
 		task := activityTaskIn(namespaceID, payloads("data"))
 		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
@@ -1053,11 +1053,10 @@ func TestAdminEncryptorSkipsSystemExecutions(t *testing.T) {
 		task   *replication.ReplicationTask
 		sealed int
 	}{
-		"ordinary":                      {task("ns-id", "wf-id"), 1},
-		"system namespace":              {task(primitives.SystemNamespaceID, "temporal-sys-tq-scanner"), 0},
-		"system namespace, ordinary ID": {task(primitives.SystemNamespaceID, "wf-id"), 1},
-		"scheduler":                     {task("ns-id", "temporal-sys-scheduler:my-schedule"), 0},
-		"worker deployment":             {task("ns-id", "temporal-sys-worker-deployment:d"), 0},
+		"ordinary":                  {task("ns-id", "wf-id"), 1},
+		"system workflow namespace": {task(primitives.SystemNamespaceID, "temporal-sys-tq-scanner"), 0},
+		"scheduler":                 {task("ns-id", "temporal-sys-scheduler:my-schedule"), 0},
+		"worker deployment":         {task("ns-id", "temporal-sys-worker-deployment:d"), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
@@ -1069,7 +1068,7 @@ func TestAdminEncryptorSkipsSystemExecutions(t *testing.T) {
 	}
 }
 
-func TestAdminEncryptorSystemExecutionOpensAsIs(t *testing.T) {
+func TestAdminEncryptorSystemWorkflowExecutionOpensAsIs(t *testing.T) {
 	e := requireAdminEncryptor(t, adminConfig(&fakeVault{}))
 
 	task := activityTask(payloads("plain"))
@@ -1154,13 +1153,13 @@ func TestAdminEncryptorRefusesUnknownSchedulerMessage(t *testing.T) {
 	require.True(t, ok)
 }
 
-type recordingSystemObserver struct{ seen []string }
+type recordingSystemWorkflowObserver struct{ seen []string }
 
-func (o *recordingSystemObserver) SystemPayloads(policy, direction, namespaceID, workflowID string) {
+func (o *recordingSystemWorkflowObserver) SystemWorkflowPayloads(policy, direction, namespaceID, workflowID string) {
 	o.seen = append(o.seen, policy+" "+direction+" "+namespaceID+" "+workflowID)
 }
 
-func TestAdminEncryptorReportsSystemPayloads(t *testing.T) {
+func TestAdminEncryptorReportsSystemWorkflowPayloads(t *testing.T) {
 	task := func(workflowID string) *replication.ReplicationTask {
 		task := activityTaskIn("ns-id", payloads("data"))
 		task.GetSyncActivityTaskAttributes().WorkflowId = workflowID
@@ -1168,9 +1167,9 @@ func TestAdminEncryptorReportsSystemPayloads(t *testing.T) {
 	}
 
 	t.Run("a policy handled them", func(t *testing.T) {
-		obs := &recordingSystemObserver{}
+		obs := &recordingSystemWorkflowObserver{}
 		cfg := reverseConfig(&fakeVault{})
-		cfg.SystemObserver = obs
+		cfg.SystemWorkflowObserver = obs
 		e := requireAdminEncryptor(t, cfg)
 
 		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
@@ -1178,9 +1177,9 @@ func TestAdminEncryptorReportsSystemPayloads(t *testing.T) {
 	})
 
 	t.Run("opening is reported as opening", func(t *testing.T) {
-		obs := &recordingSystemObserver{}
+		obs := &recordingSystemWorkflowObserver{}
 		cfg := adminConfig(&fakeVault{})
-		cfg.SystemObserver = obs
+		cfg.SystemWorkflowObserver = obs
 		e := requireAdminEncryptor(t, cfg)
 
 		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("temporal-sys-worker-deployment:d")), func() error { return nil }))
@@ -1188,9 +1187,9 @@ func TestAdminEncryptorReportsSystemPayloads(t *testing.T) {
 	})
 
 	t.Run("an ordinary workflow is not reported", func(t *testing.T) {
-		obs := &recordingSystemObserver{}
+		obs := &recordingSystemWorkflowObserver{}
 		cfg := reverseConfig(&fakeVault{})
-		cfg.SystemObserver = obs
+		cfg.SystemWorkflowObserver = obs
 		e := requireAdminEncryptor(t, cfg)
 
 		require.NoError(t, adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task("wf")), func() error { return nil }))
@@ -1247,4 +1246,16 @@ func TestAdminEncryptorSystemWorkflowFailuresAndOpaqueData(t *testing.T) {
 		err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task), func() error { return nil })
 		requireGenericVisitError(t, err, "allowOpaquePlaintext")
 	})
+}
+
+func TestAdminEncryptorFailsOnUnprefixedWorkflowInSystemNamespace(t *testing.T) {
+	e := requireAdminEncryptor(t, reverseConfig(&fakeVault{}))
+
+	task := activityTaskIn(primitives.SystemNamespaceID, payloads("data"))
+	task.GetSyncActivityTaskAttributes().WorkflowId = "wf-id"
+
+	err := adminCall(t, e.Unary, &adminservice.ReapplyEventsRequest{}, dlqReply(task), func() error { return nil })
+	require.Error(t, err)
+	_, ok := asVisitError(err)
+	require.True(t, ok)
 }
