@@ -39,8 +39,10 @@ clusterConnections:
     remote:
       # Remotes are usually "mux-client" or "mux-server", but "tcp" is supported
       connectionType: "mux-client"
-      # When using mux-*, the muxCount defines how many connections to open to the remote server. We recommend at least 10.
-      muxCount: 10
+      # Keep administrative and WorkflowService calls isolated from replication traffic.
+      muxPools:
+        generalCount: 2
+        replicationCount: 10
       # The proxy will use this address to connect to the remote mux-server.
       muxAddressInfo:
         address: "remote_proxy_service:8233"
