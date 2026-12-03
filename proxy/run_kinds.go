@@ -25,11 +25,9 @@ import (
 
 const (
 	systemNamespaceName = "temporal-system"
-	runLookupTimeout    = 10 * time.Second
-	// A resend can be waiting on the proxy while the receiver holds the run's
-	// lock. Give local opening lookups a short deadline so the sender still
-	// has time to answer before the resend expires.
-	localOpenLookupTimeout = 2 * time.Second
+	// Each history lookup gets its own deadline so a local timeout can
+	// still fall back to the sender.
+	runLookupTimeout = 10 * time.Second
 )
 
 type (
@@ -169,11 +167,7 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 		// The started event is in the first batch.
 		MaximumPageSize: 1,
 	}
-	localTimeout := runLookupTimeout
-	if !key.sealing {
-		localTimeout = localOpenLookupTimeout
-	}
-	system, localErr := readRunKind(ctx, k.local, req, localTimeout)
+	system, localErr := readRunKind(ctx, k.local, req)
 	if localErr == nil {
 		k.addLocal(key, system)
 		return system, nil
@@ -191,7 +185,7 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 		return false, localErr
 	}
 
-	system, senderErr := readRunKind(ctx, k.sender, req, runLookupTimeout)
+	system, senderErr := readRunKind(ctx, k.sender, req)
 	if localMissing && isNotFound(senderErr) {
 		// A stale task can outlive its history on both clusters. Let the
 		// target handle it without caching a classification.
@@ -209,8 +203,8 @@ func (k *runKinds) describe(ctx context.Context, key runCacheKey, r interceptor.
 	return system, nil
 }
 
-func readRunKind(ctx context.Context, client runDescriber, req *adminservice.GetWorkflowExecutionRawHistoryV2Request, timeout time.Duration) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func readRunKind(ctx context.Context, client runDescriber, req *adminservice.GetWorkflowExecutionRawHistoryV2Request) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, runLookupTimeout)
 	defer cancel()
 
 	resp, err := client.GetWorkflowExecutionRawHistoryV2(ctx, req)

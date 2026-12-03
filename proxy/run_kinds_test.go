@@ -258,7 +258,7 @@ func TestSystemRunSenderLookupHasItsOwnDeadline(t *testing.T) {
 		system, err := k.SystemRun(t.Context(), ref, false)
 		require.NoError(t, err)
 		require.True(t, system)
-		require.Equal(t, localOpenLookupTimeout, time.Since(start))
+		require.Equal(t, runLookupTimeout, time.Since(start))
 		require.Equal(t, 1, local.calls())
 		require.Equal(t, 1, sender.calls())
 	})
