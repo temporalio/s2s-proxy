@@ -51,9 +51,11 @@ type (
 	// EncryptionConfig configures envelope encryption of the payloads crossing
 	// the connection: workflow and operator calls, sealed per namespace, and
 	// admin calls including replication streams, sealed under Replication.
-	// Payloads leaving for the peer are sealed and payloads arriving from it are
-	// opened, so the peer only ever holds sealed data. With Failures, that
-	// includes the message and stack trace of failures.
+	// Eligible payloads leaving for the peer are sealed and previously sealed
+	// payloads arriving from it are opened. With Failures, sealing covers the
+	// message and stack trace as well. The built-in temporal-system namespace
+	// is exempt from sealing and failure encoding. Its previously sealed
+	// payloads can still be opened.
 	//
 	// Payloads are sealed with a data encryption key (DEK), which is itself
 	// wrapped by a key encryption key (KEK) held in a cloud KMS or an extension
@@ -61,12 +63,11 @@ type (
 	// Enabled is set, so a broken policy gets reported before someone switches
 	// it on.
 	//
-	// With SystemWorkflows, the server's own system workflows, the runs on its
-	// reserved per-namespace task queues and every run in the temporal-system
-	// namespace (schedules, batch operations, worker deployments), keep what
-	// the peer's server needs to run them after a handover readable, and
-	// everything else on those runs is sealed whole. Readable are the payloads
-	// of the server message types the proxy lists, SDK marker details,
+	// With SystemWorkflows, runs on the server's reserved per-namespace task
+	// queues outside temporal-system keep what the peer needs after handover
+	// readable. The remaining payloads on those runs are sealed whole.
+	// Readable fields include the payloads of the server message types the
+	// proxy lists, SDK marker details,
 	// activity results and heartbeat details, the input of the signals the
 	// server sends its own runs (sync-validation-status), and the memo keys
 	// the server writes and reads itself (ScheduleInfo, batch_operation_*,
@@ -82,6 +83,8 @@ type (
 	// handover until the proxy lists it. Search attributes stay readable, as
 	// for every run, and so do the details of a serverless compute provider or
 	// scaler in a worker deployment's compute config, which the server reads.
+	// SystemWorkflows also opens nested payloads sealed by an older proxy in
+	// temporal-system.
 	// Telling those runs apart takes the admin service's
 	// GetWorkflowExecutionRawHistoryV2, which reads a run's started event and is
 	// one of the few calls a namespace in handover still answers, and
@@ -114,6 +117,7 @@ type (
 	// there alongside enc_system_payloads_sealed_total on the peer is expected.
 	EncryptionConfig struct {
 		// Seal payloads leaving for the peer, which requires Default to be set.
+		// The built-in temporal-system namespace is exempt from sealing.
 		// Opening does not depend on it: with Enabled off but Default still set,
 		// nothing new is sealed while payloads sealed earlier still open
 		Enabled bool `yaml:"enabled"`
@@ -123,11 +127,11 @@ type (
 		// must restore them, so upgrade it first: one that does not leaves the
 		// "Encoded failure" placeholder in place of the message
 		Failures bool `yaml:"failures,omitempty"`
-		// Leave what the server's own system workflows need readable, as
-		// described above, and seal the rest whole, rather than sealing them
-		// like any other. Requires
-		// Default. Off, they are sealed whole and no run is looked up. Applies to
-		// opening as well, so turn it on for the receiving proxy first
+		// Preserve server-readable payloads in system workflows outside
+		// temporal-system. Requires Default. With SystemWorkflows off, eligible
+		// workflows use ordinary sealing without a run lookup. Opening can also
+		// use this setting to read nested payloads sealed by older peers, so turn
+		// it on for the receiving proxy first.
 		SystemWorkflows bool `yaml:"systemWorkflows,omitempty"`
 		// How sealed payloads are bound to their namespace through AES-GCM additional
 		// data: "off", "permissive", or "strict". Required whenever Default is set,

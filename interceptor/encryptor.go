@@ -180,14 +180,16 @@ func NewEncryptor(cfg EncryptorConfig) (*Encryptor, error) {
 	}
 
 	sealFn := sealUnlessSealed(alreadySealed(cfg.AlreadySealedEncodings))
+	sealPayloads := skipSystemNamespacePayloads(visitPayloads(seal, sealFn))
+	openPayloads := visitPayloads(open, codec.Chain.Decode)
 	opts := proxy.PayloadVisitorInterceptorOptions{
-		Inbound:  visitPayloads(open, codec.Chain.Decode),
-		Outbound: visitPayloads(seal, sealFn),
+		Inbound:  openPayloads,
+		Outbound: sealPayloads,
 	}
 	if cfg.Reverse {
 		opts = proxy.PayloadVisitorInterceptorOptions{
-			Inbound:  visitPayloads(seal, sealFn),
-			Outbound: visitPayloads(open, codec.Chain.Decode),
+			Inbound:  sealPayloads,
+			Outbound: openPayloads,
 		}
 	}
 
@@ -204,7 +206,7 @@ func NewEncryptor(cfg EncryptorConfig) (*Encryptor, error) {
 
 	var encode *proxy.VisitFailuresOptions
 	if cfg.EncodeFailures {
-		encode = visitFailureOpts(encodeFailure)
+		encode = skipSystemNamespaceFailures(visitFailureOpts(encodeFailure))
 	}
 	restore := visitFailureOpts(restoreFailure)
 
@@ -337,6 +339,22 @@ func sealUnlessSealed(sealed func(*common.Payload) bool) func(codec.Chain, []*co
 
 		return out, nil
 	}
+}
+
+// skipSystemNamespacePayloads applies to sealing only. Opening still handles
+// payloads sealed by a peer running an older proxy.
+func skipSystemNamespacePayloads(opts *proxy.VisitPayloadsOptions) *proxy.VisitPayloadsOptions {
+	if opts == nil {
+		return nil
+	}
+	wrapped := *opts
+	wrapped.Visitor = func(ctx *proxy.VisitPayloadsContext, payloads []*common.Payload) ([]*common.Payload, error) {
+		if isSystemNamespace(ctx) {
+			return payloads, nil
+		}
+		return opts.Visitor(ctx, payloads)
+	}
+	return &wrapped
 }
 
 // alreadySealed reports a payload as already sealed when it is one of ours or
