@@ -53,6 +53,8 @@ type (
 		// blockFrees holds, per open Go block, the variable names to release
 		// when that block closes.
 		blockFrees [][]func()
+		// decls are written after the function, in the order they were added.
+		decls []string
 	}
 
 	importLine struct {
@@ -93,6 +95,9 @@ func NewEmitter(logger log.Logger, mode Mode) *Emitter {
 func (e *Emitter) SetPackageName(name string)        { e.packageName = name }
 func (e *Emitter) SetFunctionSignature(sig string)   { e.funcSignature = sig }
 func (e *Emitter) SetFunctionTrailer(trailer string) { e.funcTrailer = trailer }
+
+// AddDeclaration adds top-level code, written after the generated function.
+func (e *Emitter) AddDeclaration(code string) { e.decls = append(e.decls, code) }
 
 func (e *Emitter) AddHandler(include func(VisitType, VisitPath) bool, prune bool, invocation func(string, VisitPath) string) {
 	e.handlers = append(e.handlers, &Handler{
@@ -220,6 +225,10 @@ func (e *Emitter) Generate(out io.Writer) error {
 	writeln(&body, "}")
 	writeln(&body, e.funcTrailer)
 	writeln(&body, "}")
+	for _, d := range e.decls {
+		writeln(&body, "")
+		writeln(&body, d)
+	}
 
 	e.genPreamble(out)
 	_, err := out.Write(body.Bytes())

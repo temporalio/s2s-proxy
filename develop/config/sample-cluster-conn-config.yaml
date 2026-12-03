@@ -174,6 +174,46 @@ profiling:
 #       # decodes it. By default an admin call or replication stream carrying
 #       # it fails. Set this to send it to the peer unsealed instead.
 #       allowOpaquePlaintext: false
+#       # Keep what the server's own system workflows (schedules, batch
+#       # operations, worker deployments), the runs on its reserved
+#       # per-namespace task queues and in temporal-system, need readable so
+#       # the peer's server can run them after a handover, and seal the rest
+#       # whole. Readable are listed server message types, SDK marker details,
+#       # activity results and heartbeat details, the input of the signals the
+#       # server sends its own runs (sync-validation-status), and the memo keys
+#       # the server reads itself. Customer payloads nested inside them stay sealed, as do
+#       # nested customer failures when failures is set, and their own
+#       # failures' text. Serverless compute provider and scaler details,
+#       # which the server reads too, stay readable. Everything else on a
+#       # system run is sealed whole and counted in
+#       # enc_system_payloads_sealed_total, by reason: unlisted_type,
+#       # unlisted_position, or undecodable for a listed type the proxy cannot
+#       # decode. A server upgrade that adds a
+#       # system workflow type makes that workflow fail on the peer after a
+#       # handover until the proxy lists it. Off, they are sealed whole like
+#       # any other payload.
+#       # Finding those runs takes the admin service's
+#       # GetWorkflowExecutionRawHistoryV2 (which still answers during a
+#       # handover) and DescribeNamespace on the local cluster, sent with the
+#       # credentials the proxy uses there, so those must allow both. When
+#       # opening and the local raw history lookup fails, the proxy fetches
+#       # the first history batch from the sender. The peer connection must
+#       # allow GetWorkflowExecutionRawHistoryV2. If both clusters report
+#       # that the run is missing, the proxy uses ordinary decryption. Other
+#       # failures on both lookups fail the replication message. With
+#       # local.credentials.identity "proxy" or "strip", the proxy checks this
+#       # at startup and refuses to start if either call is denied. CHASM (V2)
+#       # schedules are not supported yet. A proxy that is older, or has this
+#       # off, cannot open the nested payloads, so turn it on for the receiving
+#       # proxy first, and once system runs have replicated, don't roll it back
+#       # or turn it off there. Build the proxy with server protos at least as
+#       # new as the servers on both sides: system payloads with fields or types
+#       # it does not know are sealed whole (undecodable), so a run whose worker
+#       # reads one fails on the peer after a handover, and when opening are
+#       # passed on unopened, counted in enc_nested_open_skipped_total. That counter also counts payloads the
+#       # peer sealed whole for being unlisted, so a rise there alongside
+#       # enc_system_payloads_sealed_total on the peer is expected.
+#       systemWorkflows: false
 #       # Encodings your own codec has already encrypted, passed through rather
 #       # than sealed again. List only encodings that encrypt; a compression
 #       # codec's would reach the peer readable.
