@@ -12,13 +12,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
+	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/errordetails/v1"
 	"go.temporal.io/api/failure/v1"
+	"go.temporal.io/api/history/v1"
 	"go.temporal.io/api/proxy"
 	"go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/proxy/pkg/codec"
 	"go.temporal.io/proxy/pkg/crypto"
+	"go.temporal.io/server/common/primitives"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -134,6 +137,58 @@ func TestEncryptorReverse(t *testing.T) {
 
 	_, opens := v.calls()
 	require.Equal(t, 2, opens)
+}
+
+func TestEncryptorSystemNamespace(t *testing.T) {
+	ctx := context.WithValue(t.Context(), NamespaceKey, primitives.SystemLocalNamespace)
+	v := &fakeVault{sealErr: errors.New("namespace key mapping was not found")}
+	cfg := EncryptorConfig{Enabled: true, Vault: v, EncodeFailures: true}
+	outbound := requireEncryptor(t, cfg)
+	cfg.Reverse = true
+	inbound := requireEncryptor(t, cfg)
+
+	start := &workflowservice.StartWorkflowExecutionRequest{Input: payloads("start")}
+	wantStart := proto.Clone(start)
+	queryReply := &workflowservice.QueryWorkflowResponse{QueryResult: sealed(t, "already sealed")}
+	require.NoError(t, callWith(t, ctx, outbound, start, queryReply, func() error {
+		require.True(t, proto.Equal(wantStart, start))
+		return nil
+	}))
+	require.Equal(t, []string{"already sealed"}, data(queryReply.GetQueryResult()))
+	require.Zero(t, sealedCount(queryReply.GetQueryResult()))
+
+	closeReply := &workflowservice.GetWorkflowExecutionHistoryResponse{History: &history.History{
+		Events: []*history.HistoryEvent{{
+			EventType: enums.EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW,
+			Attributes: &history.HistoryEvent_WorkflowExecutionContinuedAsNewEventAttributes{
+				WorkflowExecutionContinuedAsNewEventAttributes: &history.WorkflowExecutionContinuedAsNewEventAttributes{
+					Input: payloads("next run"),
+				},
+			},
+		}},
+	}}
+	wantClose := proto.Clone(closeReply)
+	require.NoError(t, callWith(t, ctx, inbound, &workflowservice.GetWorkflowExecutionHistoryRequest{}, closeReply, func() error {
+		return nil
+	}))
+	require.True(t, proto.Equal(wantClose, closeReply))
+
+	failed := &workflowservice.RespondActivityTaskFailedRequest{Failure: appFailure("activity failed", "stack")}
+	wantFailed := proto.Clone(failed)
+	require.NoError(t, callWith(t, ctx, outbound, failed, new(workflowservice.RespondActivityTaskFailedResponse), func() error {
+		require.True(t, proto.Equal(wantFailed, failed))
+		return nil
+	}))
+
+	st, err := status.New(codes.FailedPrecondition, "query failed").
+		WithDetails(&errordetails.QueryFailedFailure{Failure: appFailure("query failed", "stack")})
+	require.NoError(t, err)
+	err = callWith(t, ctx, inbound, &workflowservice.QueryWorkflowRequest{}, new(workflowservice.QueryWorkflowResponse), st.Err)
+	require.True(t, proto.Equal(st.Proto(), status.Convert(err).Proto()))
+
+	seals, opens := v.calls()
+	require.Zero(t, seals)
+	require.Equal(t, 1, opens)
 }
 
 func TestEncryptorFailures(t *testing.T) {

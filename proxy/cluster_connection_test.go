@@ -38,6 +38,7 @@ import (
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
 	"go.temporal.io/server/common/persistence/serialization"
+	"go.temporal.io/server/common/primitives"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -861,6 +862,24 @@ func TestClusterConnectionEncryption(t *testing.T) {
 		got := queryResult(t, proxyInbound)
 		require.Equal(t, codec.EncryptionEncoding, encodingOf(got))
 		require.NotContains(t, string(got.GetData()), "answer")
+	})
+
+	t.Run("system namespace payloads cross in either direction without sealing", func(t *testing.T) {
+		input := plainPayload("system input")
+		_, err := workflowClient(t, proxyOutbound).StartWorkflowExecution(t.Context(),
+			&workflowservice.StartWorkflowExecutionRequest{
+				Namespace: primitives.SystemLocalNamespace,
+				Input:     &commonpb.Payloads{Payloads: []*commonpb.Payload{input}},
+			})
+		require.NoError(t, err)
+		require.True(t, proto.Equal(input, remote.lastInput(t)))
+
+		reply, err := workflowClient(t, proxyInbound).QueryWorkflow(t.Context(), &workflowservice.QueryWorkflowRequest{
+			Namespace: primitives.SystemLocalNamespace,
+		})
+		require.NoError(t, err)
+		require.Len(t, reply.GetQueryResult().GetPayloads(), 1)
+		require.True(t, proto.Equal(plainPayload(`"answer"`), reply.GetQueryResult().GetPayloads()[0]))
 	})
 }
 

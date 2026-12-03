@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"go.temporal.io/proxy/pkg/validation"
+	"go.temporal.io/server/common/primitives"
 
 	"github.com/temporalio/s2s-proxy/collect"
 	"github.com/temporalio/s2s-proxy/encryption"
@@ -122,14 +123,22 @@ func (c ClusterDefinition) CredentialIdentity() CredentialIdentity {
 	return c.Credentials.Identity
 }
 
-// Validate reports problems in this connection's config. Only the encryption, credentials
-// and keepalive blocks are covered so far; the checks NewProxy makes inline could move here.
+// Validate reports problems in this connection's encryption, namespace
+// translation, credentials, and keepalive configuration.
 func (c *ClusterConnConfig) Validate() error {
 	return validation.Validate(
 		"",
 		validation.Nested("encryption", &c.EncryptionConfig),
 		validation.Nested("local.keepalive", c.Local.Keepalive),
 		validation.Nested("remote.keepalive", c.Remote.Keepalive),
+		validation.Field("namespaceTranslation.mappings", c.NamespaceTranslation.Mappings, func(mappings []StringMapping) error {
+			for _, mapping := range mappings {
+				if (mapping.Local == primitives.SystemLocalNamespace) != (mapping.Remote == primitives.SystemLocalNamespace) {
+					return fmt.Errorf("cannot translate namespace %q to or from a different namespace", primitives.SystemLocalNamespace)
+				}
+			}
+			return nil
+		}),
 		validation.Field("local.credentials.identity", c.Local, func(local ClusterDefinition) error {
 			switch identity := local.CredentialIdentity(); identity {
 			case CredentialIdentityDefault, CredentialIdentityStrip:
