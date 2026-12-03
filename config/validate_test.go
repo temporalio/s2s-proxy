@@ -6,7 +6,35 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/proxy/pkg/validation"
+	"go.temporal.io/server/common/primitives"
 )
+
+func TestSystemNamespaceTranslation(t *testing.T) {
+	const system = primitives.SystemLocalNamespace
+	for _, tc := range []struct {
+		name          string
+		local, remote string
+		valid         bool
+	}{
+		{name: "system identity", local: system, remote: system, valid: true},
+		{name: "user mapping", local: "user", remote: "peer-user", valid: true},
+		{name: "system to user", local: system, remote: "user"},
+		{name: "user to system", local: "user", remote: system},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ClusterConnConfig{
+				NamespaceTranslation: StringTranslator{Mappings: []StringMapping{{Local: tc.local, Remote: tc.remote}}},
+			}
+			err := cfg.Validate()
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "namespaceTranslation.mappings")
+				require.ErrorContains(t, err, "cannot translate namespace \"temporal-system\"")
+			}
+		})
+	}
+}
 
 func TestS2SProxyConfigValidate(t *testing.T) {
 	cases := []struct {

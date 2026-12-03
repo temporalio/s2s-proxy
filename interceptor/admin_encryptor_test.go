@@ -24,6 +24,7 @@ import (
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
 	schedulespb "go.temporal.io/server/api/schedule/v1"
+	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -828,6 +829,92 @@ func TestAdminEncryptorBindsRepliesToTheRequestNamespaceID(t *testing.T) {
 	}
 	require.NoError(t, adminCall(t, e.Unary, req, reply, func() error { return nil }))
 	require.Equal(t, []string{"peer-a"}, boundTo(inputInBlob(t, reply.GetHistoryBatches()[0])))
+}
+
+func TestAdminEncryptorSystemNamespaceUnary(t *testing.T) {
+	v := &fakeVault{sealErr: errors.New("namespace key mapping was not found")}
+	runs := &fakeRuns{}
+	cfg := reverseConfig(v)
+	cfg.Runs = runs
+	cfg.EncodeFailures = true
+	inbound := requireAdminEncryptor(t, cfg)
+	cfg.Reverse = false
+	outbound := requireAdminEncryptor(t, cfg)
+
+	req := &adminservice.GetWorkflowExecutionRawHistoryV2Request{
+		NamespaceId: primitives.SystemNamespaceID,
+		Execution:   &common.WorkflowExecution{WorkflowId: "migration", RunId: "run"},
+	}
+	input := payloads("system history")
+	reply := &adminservice.GetWorkflowExecutionRawHistoryV2Response{
+		HistoryBatches: []*common.DataBlob{eventBlob(t, input)},
+	}
+	require.NoError(t, adminCall(t, inbound.Unary, req, reply, func() error { return nil }))
+	require.True(t, proto.Equal(input, inputInBlob(t, reply.GetHistoryBatches()[0])))
+
+	st, err := status.New(codes.FailedPrecondition, "query failed").
+		WithDetails(&errordetails.QueryFailedFailure{Failure: appFailure("query failed", "stack")})
+	require.NoError(t, err)
+	err = adminCall(t, inbound.Unary, req, new(adminservice.GetWorkflowExecutionRawHistoryV2Response), st.Err)
+	require.True(t, proto.Equal(st.Proto(), status.Convert(err).Proto()))
+
+	// A partial state mutation can omit its namespace ID even when its
+	// request was addressed by ID.
+	activity := &persistence.ActivityInfo{LastHeartbeatDetails: payloads("heartbeat")}
+	wantActivity := proto.Clone(activity)
+	state := &adminservice.SyncWorkflowStateResponse{
+		VersionedTransitionArtifact: &replication.VersionedTransitionArtifact{
+			StateAttributes: &replication.VersionedTransitionArtifact_SyncWorkflowStateMutationAttributes{
+				SyncWorkflowStateMutationAttributes: &replication.SyncWorkflowStateMutationAttributes{
+					StateMutation: &persistence.WorkflowMutableStateMutation{
+						UpdatedActivityInfos: map[int64]*persistence.ActivityInfo{1: activity},
+					},
+				},
+			},
+		},
+	}
+	syncReq := &adminservice.SyncWorkflowStateRequest{NamespaceId: primitives.SystemNamespaceID, Execution: req.Execution}
+	require.NoError(t, adminCall(t, inbound.Unary, syncReq, state, func() error { return nil }))
+	require.True(t, proto.Equal(wantActivity, activity))
+	require.Empty(t, runs.calls)
+
+	ctx := context.WithValue(t.Context(), NamespaceKey, primitives.SystemLocalNamespace)
+	named := &adminservice.ImportWorkflowExecutionRequest{
+		Namespace:      primitives.SystemLocalNamespace,
+		HistoryBatches: []*common.DataBlob{eventBlob(t, input)},
+	}
+	require.NoError(t, adminCallWith(ctx, outbound.Unary, named, new(adminservice.ImportWorkflowExecutionResponse), func() error {
+		require.True(t, proto.Equal(input, inputInBlob(t, named.GetHistoryBatches()[0])))
+		return nil
+	}))
+	require.Empty(t, v.namespaces())
+}
+
+func TestAdminEncryptorSystemNamespaceInMixedStream(t *testing.T) {
+	v := &fakeVault{}
+	runs := &fakeRuns{system: map[string]bool{"user-run": false}}
+	cfg := reverseConfig(v)
+	cfg.Runs = runs
+	cfg.EncodeFailures = true
+	e := requireAdminEncryptor(t, cfg)
+
+	systemFailure := appFailure("system failure", "system stack")
+	systemFailure.GetApplicationFailureInfo().Details = payloads("system detail")
+	system := failedHistoryTask(t, "system-run", systemFailure)
+	system.GetHistoryTaskAttributes().NamespaceId = primitives.SystemNamespaceID
+	user := historyTask(t, "user-run", payloads("user input"))
+	cs := openStream(t, e, &fakeClientStream{ctx: t.Context(), err: io.EOF,
+		recv: []*adminservice.StreamWorkflowReplicationMessagesResponse{streamMessages(system, user)}})
+
+	reply := new(adminservice.StreamWorkflowReplicationMessagesResponse)
+	require.NoError(t, cs.RecvMsg(reply))
+	tasks := reply.GetMessages().GetReplicationTasks()
+	require.Len(t, tasks, 2)
+	gotFailure := eventsOf(t, tasks[0])[0].GetActivityTaskFailedEventAttributes().GetFailure()
+	require.True(t, proto.Equal(systemFailure, gotFailure))
+	require.Equal(t, 1, sealedCount(inputInBlob(t, tasks[1].GetHistoryTaskAttributes().GetEvents())))
+	require.Equal(t, []string{config.ReplicationKeyNamespace}, v.namespaces())
+	require.Equal(t, []string{"user-run"}, runs.runIDs())
 }
 
 // A reply that names no run, such as raw history, is scoped to the run its

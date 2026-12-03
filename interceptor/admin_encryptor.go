@@ -167,12 +167,12 @@ func NewAdminEncryptor(cfg AdminEncryptorConfig) (*AdminEncryptor, error) {
 		if cfg.Enabled {
 			var encode *proxy.VisitFailuresOptions
 			if cfg.EncodeFailures {
-				encode = visitFailureOpts(encodeFailure)
+				encode = skipSystemNamespaceFailures(visitFailureOpts(encodeFailure))
 			}
 
 			sealed := alreadySealed(cfg.AlreadySealedEncodings)
 			sealPayloads := systemRuns(visitPayloads(enc, sealUnlessSealed(sealed)), encode, false, true, cfg.Runs, cfg.RunObserver, sealSystem(sealed, cfg.RunObserver))
-			if seal, err = newAdminVisit(sealPayloads, encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
+			if seal, err = newAdminVisit(skipSystemNamespacePayloads(sealPayloads), encode, false, sealOpaque(cfg.AllowOpaquePlaintext, cfg.Observer)); err != nil {
 				return nil, err
 			}
 		}

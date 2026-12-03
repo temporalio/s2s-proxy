@@ -3,6 +3,7 @@ package interceptor
 import (
 	"context"
 
+	"go.temporal.io/server/common/primitives"
 	"google.golang.org/grpc"
 )
 
@@ -14,6 +15,16 @@ type namespaceKey struct{}
 // NamespaceKey is where [StampNamespace] leaves the namespace and where
 // everything downstream looks for it, [visitPayloads] above all.
 var NamespaceKey namespaceKey
+
+// isSystemNamespace honors the nearest namespace ID in an admin message
+// before falling back to the enclosing request's name.
+func isSystemNamespace(ctx context.Context) bool {
+	if scope, ok := ctx.Value(namespaceIDKey{}).(namespaceIDScope); ok && scope.effectiveID != "" {
+		return scope.effectiveID == primitives.SystemNamespaceID
+	}
+	name, _ := ctx.Value(NamespaceKey).(string)
+	return name == primitives.SystemLocalNamespace
+}
 
 // StampNamespace is a [grpc.UnaryServerInterceptor] that records the namespace
 // a request names, so later stages can act on it without re-reading the

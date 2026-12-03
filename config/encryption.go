@@ -114,6 +114,7 @@ type (
 	// there alongside enc_system_payloads_sealed_total on the peer is expected.
 	EncryptionConfig struct {
 		// Seal payloads leaving for the peer, which requires Default to be set.
+		// The built-in temporal-system namespace is exempt from sealing.
 		// Opening does not depend on it: with Enabled off but Default still set,
 		// nothing new is sealed while payloads sealed earlier still open
 		Enabled bool `yaml:"enabled"`

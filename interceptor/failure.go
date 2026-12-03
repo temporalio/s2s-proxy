@@ -76,6 +76,22 @@ func visitFailureOpts(fn func(*failure.Failure) error) *proxy.VisitFailuresOptio
 	}
 }
 
+// skipSystemNamespaceFailures keeps failure text in place when its payloads
+// will cross the proxy without sealing.
+func skipSystemNamespaceFailures(opts *proxy.VisitFailuresOptions) *proxy.VisitFailuresOptions {
+	if opts == nil {
+		return nil
+	}
+	wrapped := *opts
+	wrapped.Visitor = func(ctx *proxy.VisitFailuresContext, f *failure.Failure) error {
+		if isSystemNamespace(ctx) {
+			return nil
+		}
+		return opts.Visitor(ctx, f)
+	}
+	return &wrapped
+}
+
 // chainUnary runs outer around inner: outer sees the request first and the
 // response last.
 func chainUnary(outer, inner grpc.UnaryClientInterceptor) grpc.UnaryClientInterceptor {

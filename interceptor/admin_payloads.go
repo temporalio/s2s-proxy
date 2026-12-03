@@ -65,20 +65,31 @@ func VisitAdminPayloads(ctx context.Context, msg proto.Message, opts AdminVisitO
 // part of an admin message being visited.
 type namespaceIDKey struct{}
 
+type namespaceIDScope struct {
+	id          string
+	effectiveID string
+}
+
 // withNamespaceID returns ctx carrying id, the namespace ID the part of an admin
 // message about to be visited names. One message can carry replication tasks
 // from many namespaces, so the generated visitor calls this for each part that
-// names one, and the payloads below it see that part's ID. The ID is stored as
-// found, empty included; making sense of it is left to whoever reads it.
+// names one, and the payloads below it see that part's ID. Binding still sees the
+// ID as found. The sealing exemption uses the enclosing ID when a nested part,
+// such as a partial state mutation, omits its own.
 func withNamespaceID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, namespaceIDKey{}, id)
+	effectiveID := id
+	if id == "" {
+		parent, _ := ctx.Value(namespaceIDKey{}).(namespaceIDScope)
+		effectiveID = parent.effectiveID
+	}
+	return context.WithValue(ctx, namespaceIDKey{}, namespaceIDScope{id: id, effectiveID: effectiveID})
 }
 
 // namespaceIDFrom returns the namespace ID withNamespaceID put on ctx, and
 // whether there was one.
 func namespaceIDFrom(ctx context.Context) (string, bool) {
-	id, ok := ctx.Value(namespaceIDKey{}).(string)
-	return id, ok
+	scope, ok := ctx.Value(namespaceIDKey{}).(namespaceIDScope)
+	return scope.id, ok
 }
 
 // RunRef names the workflow run the part of an admin message being visited
