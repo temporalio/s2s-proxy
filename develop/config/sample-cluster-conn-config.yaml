@@ -84,6 +84,9 @@ clusterConnections:
     failoverVersionIncrementTranslation:
       local: 100
       remote: 1000000
+    # See docs/namespace-failover-version-rewrite.md
+    namespaceFailoverVersionRewrite:
+      enabled: true
     replicationEndpoint: "127.0.0.1:9002"
     namespaceTranslation:
       mappings:

@@ -3,9 +3,11 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/server/api/adminservice/v1"
+	replicationspb "go.temporal.io/server/api/replication/v1"
 	"go.temporal.io/server/client/history"
 	"go.temporal.io/server/common/headers"
 	"go.temporal.io/server/common/log"
@@ -43,9 +45,15 @@ type (
 		lcmParameters      LCMParameters
 		routingParameters  RoutingParameters
 		lifetime           context.Context
+
+		clusterPairMu     sync.Mutex
+		cachedClusterPair *clusterPair
 	}
 	AdminServiceOverrides struct {
-		// Failover Version Increment. Overrides the value returned by DescribeCluster
+		// RewriteNamespaceFailoverVersion maps namespace failover versions between
+		// clusters with different failover version increments.
+		RewriteNamespaceFailoverVersion bool
+		// Failover Version Increment. Overrides the value returned by DescribeCluster.
 		FVI                 int64
 		ReplicationEndpoint string
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
@@ -215,7 +223,16 @@ func (s *adminServiceProxyServer) GetDLQTasks(ctx context.Context, in0 *adminser
 }
 
 func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminservice.GetNamespaceRequest) (*adminservice.GetNamespaceResponse, error) {
-	return s.adminClient.GetNamespace(ctx, in0)
+	resp, err := s.adminClient.GetNamespace(ctx, in0)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := s.planNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), resp.GetFailoverVersion(), resp.GetFailoverHistory())
+	if err != nil {
+		return nil, err
+	}
+	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
+	return resp, nil
 }
 
 func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Context, in0 *adminservice.GetNamespaceReplicationMessagesRequest) (resp *adminservice.GetNamespaceReplicationMessagesResponse, err error) {
@@ -224,7 +241,30 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 		// This is a duplicate of the grpc client metrics, but not everyone has metrics set up
 		s.loggers.Get(logging.AdminService).Error("Failed to get namespace replication messages", tag.NewStringTag("Cluster", in0.GetClusterName()),
 			tag.Error(err), tag.Operation("GetNamespaceReplicationMessages"))
-	} else if s.overrides.CustomSearchAttributeAliases.IsEnabled() {
+	} else {
+		// Plan every task before changing any, so a rejected batch is returned unmodified.
+		type plannedTask struct {
+			attrs *replicationspb.NamespaceTaskAttributes
+			plan  failoverVersionPlan
+		}
+		var planned []plannedTask
+		for _, task := range resp.GetMessages().GetReplicationTasks() {
+			attrs := task.GetNamespaceTaskAttributes()
+			if attrs == nil {
+				continue
+			}
+			plan, err := s.planNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), attrs.GetFailoverVersion(), attrs.GetFailoverHistory())
+			if err != nil {
+				return nil, err
+			}
+			planned = append(planned, plannedTask{attrs, plan})
+		}
+		for _, p := range planned {
+			p.plan.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
+		}
+		if !s.overrides.CustomSearchAttributeAliases.IsEnabled() {
+			return resp, nil
+		}
 		// Set the custom search attribute aliases on namespace replication tasks for namespaces
 		// configured with custom search attribute aliases.
 		for _, task := range resp.GetMessages().GetReplicationTasks() {
