@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -66,12 +65,13 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 	}
 
 	if serverConfig.CertificatePath != "" {
-		serverCert, err := loadTLSKeyPair(serverConfig, "server")
+		serverCert, err := tls.LoadX509KeyPair(serverConfig.CertificatePath, serverConfig.KeyPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load cert-key pair (%s, %s): %w",
 				serverConfig.CertificatePath, serverConfig.KeyPath, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{serverCert}
+		observeTLSLeaf("server", serverConfig.CertificatePath, serverCert)
 	}
 
 	tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -140,34 +140,30 @@ func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err erro
 	// back to the host's system root CAs (x509.SystemCertPool).
 
 	if clientConfig.CertificatePath != "" {
-		myCert, err := loadTLSKeyPair(clientConfig, "client")
+		myCert, err := tls.LoadX509KeyPair(clientConfig.CertificatePath, clientConfig.KeyPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load cert-key pair from path %s: %w", clientConfig.CertificatePath, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{myCert}
+		observeTLSLeaf("client", clientConfig.CertificatePath, myCert)
 	}
 
 	return
 }
 
-func loadTLSKeyPair(config TLSConfig, role string) (tls.Certificate, error) {
-	cert, err := tls.LoadX509KeyPair(config.CertificatePath, config.KeyPath)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
+func observeTLSLeaf(role, path string, cert tls.Certificate) {
 	leaf := cert.Leaf
 	if leaf == nil {
+		var err error
 		leaf, err = x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
-			return tls.Certificate{}, err
+			return
 		}
 	}
-	// Keep each loaded leaf for the process lifetime. Different TLS configs can
-	// retain different leaves when the certificate file rotates in place.
-	fingerprint := sha256.Sum256(cert.Certificate[0])
-	metrics.TLSCertificateExpiration.WithLabelValues(role, config.CertificatePath, hex.EncodeToString(fingerprint[:])).
+	// Keep one sample per leaf because other TLS configs can retain older leaves after a file rotation.
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(leaf.Raw))
+	metrics.TLSCertificateExpiration.WithLabelValues(role, path, fingerprint).
 		Set(float64(leaf.NotAfter.Unix()))
-	return cert, nil
 }
 
 func fetchCACert(pathOrUrl string) (*x509.CertPool, error) {
