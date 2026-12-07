@@ -3,6 +3,7 @@ package mux
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ func NewMuxReceiverProvider(lifetime context.Context, name string, transportFn A
 	logger := log.With(upstreamLog, tag.NewStringTag("component", "receivingMux"),
 		tag.NewStringTag("listenAddr", setting.ConnectionString), tag.NewStringTag("name", fmt.Sprintf("MuxReceiver-%s", name)))
 	tlsWrapper := func(conn net.Conn) net.Conn { return conn }
+	var leaf *x509.Certificate
 	if tlsCfg := setting.TLSConfig; tlsCfg.IsEnabled() {
 		tlsConfig, err := encryption.GetServerTLSConfig(tlsCfg, logger)
 		if err != nil {
@@ -45,11 +47,24 @@ func NewMuxReceiverProvider(lifetime context.Context, name string, transportFn A
 		if tlsConfig == nil {
 			return nil, errors.New("tls config was nil even though TLS is enabled")
 		}
+		if len(tlsConfig.Certificates) > 0 {
+			cert := tlsConfig.Certificates[0]
+			leaf = cert.Leaf
+			if leaf == nil {
+				leaf, err = x509.ParseCertificate(cert.Certificate[0])
+				if err != nil {
+					return nil, fmt.Errorf("parse mux server certificate: %w", err)
+				}
+			}
+		}
 		tlsWrapper = func(conn net.Conn) net.Conn { return tls.Server(conn, tlsConfig) }
 	}
 	listener, err := net.Listen("tcp", setting.ConnectionString)
 	if err != nil {
 		return nil, err
+	}
+	if leaf != nil {
+		metrics.MuxServerCertificateExpiration.WithLabelValues(metricLabels...).Set(float64(leaf.NotAfter.Unix()))
 	}
 	connPv := &receivingConnProvider{
 		listener:     listener,
@@ -61,6 +76,9 @@ func NewMuxReceiverProvider(lifetime context.Context, name string, transportFn A
 	}
 	go func() {
 		<-lifetime.Done()
+		if leaf != nil {
+			metrics.MuxServerCertificateExpiration.DeleteLabelValues(metricLabels...)
+		}
 		err := listener.Close()
 		if err != nil {
 			logger.Fatal("listener.Close failed", tag.Error(err))

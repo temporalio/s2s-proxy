@@ -69,8 +69,13 @@ var (
 	NumMuxesActive         = DefaultGaugeVec("num_muxes_active", "Host-local number of active muxes for config", muxManagerLabels...)
 
 	// Connection provider
-	ReceiverError    = DefaultCounterVec("receiver_error", "Number of errors observed from connection receiver", append(muxManagerLabels, "error")...)
-	EstablisherError = DefaultCounterVec("establisher_error", "Number of errors observed from connection establisher", muxManagerLabels...)
+	ReceiverError                  = DefaultCounterVec("receiver_error", "Number of errors observed from connection receiver", append(muxManagerLabels, "error")...)
+	EstablisherError               = DefaultCounterVec("establisher_error", "Number of errors observed from connection establisher", muxManagerLabels...)
+	MuxServerCertificateExpiration = DefaultGaugeVec(
+		"mux_server_certificate_expiration_timestamp_seconds",
+		"Unix timestamp when the TLS leaf loaded by the mux receiver expires",
+		muxManagerLabels...,
+	)
 
 	// Encryption
 	EncryptionKEKOps               = DefaultCounterVec("enc_kek_ops_total", "Total KEK operations (DEK wrap/unwrap), labeled by provider, operation, and result", "provider", "operation", "result")
@@ -159,6 +164,7 @@ func init() {
 	// Mux Manager
 	prometheus.MustRegister(MuxErrors)
 	prometheus.MustRegister(ReceiverError)
+	prometheus.MustRegister(MuxServerCertificateExpiration)
 	prometheus.MustRegister(MuxConnectionEstablish)
 	prometheus.MustRegister(EstablisherError)
 	prometheus.MustRegister(MuxServerDisconnected)
