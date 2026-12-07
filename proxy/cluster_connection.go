@@ -620,7 +620,7 @@ func buildProxyServer(c serverConfiguration, tlsConfig encryption.TLSConfig, obs
 	)
 	var accessControl *auth.AccessControl
 	if c.aclPolicy != nil {
-		accessControl = auth.NewAccesControl(c.aclPolicy.AllowedNamespaces)
+		accessControl = auth.NewNamespaceAccessControl(c.aclPolicy.AllowedNamespaces)
 	}
 	workflowServiceImpl := NewWorkflowServiceProxyServer(
 		fmt.Sprintf("%sWorkflowService", c.directionLabel),
