@@ -33,7 +33,7 @@ func NewAccessControlInterceptor(
 		logger:                logger,
 		adminServiceAccess:    auth.NewAccesControl(adminServiceAllowedMethods),
 		operatorServiceAccess: auth.NewAccesControl(operatorServiceAllowedMethods),
-		namespaceAccess:       auth.NewAccesControl(allowedNamespaces),
+		namespaceAccess:       auth.NewNamespaceAccessControl(allowedNamespaces),
 	}
 }
 
