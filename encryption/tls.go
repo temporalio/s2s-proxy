@@ -1,8 +1,10 @@
 package encryption
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,8 @@ import (
 	"go.temporal.io/server/common/auth"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
+
+	"github.com/temporalio/s2s-proxy/metrics"
 )
 
 type (
@@ -62,7 +66,7 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 	}
 
 	if serverConfig.CertificatePath != "" {
-		serverCert, err := tls.LoadX509KeyPair(serverConfig.CertificatePath, serverConfig.KeyPath)
+		serverCert, err := loadTLSKeyPair(serverConfig, "server")
 		if err != nil {
 			return nil, fmt.Errorf("failed to load cert-key pair (%s, %s): %w",
 				serverConfig.CertificatePath, serverConfig.KeyPath, err)
@@ -136,7 +140,7 @@ func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err erro
 	// back to the host's system root CAs (x509.SystemCertPool).
 
 	if clientConfig.CertificatePath != "" {
-		myCert, err := tls.LoadX509KeyPair(clientConfig.CertificatePath, clientConfig.KeyPath)
+		myCert, err := loadTLSKeyPair(clientConfig, "client")
 		if err != nil {
 			return nil, fmt.Errorf("failed to load cert-key pair from path %s: %w", clientConfig.CertificatePath, err)
 		}
@@ -144,6 +148,26 @@ func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err erro
 	}
 
 	return
+}
+
+func loadTLSKeyPair(config TLSConfig, role string) (tls.Certificate, error) {
+	cert, err := tls.LoadX509KeyPair(config.CertificatePath, config.KeyPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	leaf := cert.Leaf
+	if leaf == nil {
+		leaf, err = x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+	}
+	// Keep each loaded leaf for the process lifetime. Different TLS configs can
+	// retain different leaves when the certificate file rotates in place.
+	fingerprint := sha256.Sum256(cert.Certificate[0])
+	metrics.TLSCertificateExpiration.WithLabelValues(role, config.CertificatePath, hex.EncodeToString(fingerprint[:])).
+		Set(float64(leaf.NotAfter.Unix()))
+	return cert, nil
 }
 
 func fetchCACert(pathOrUrl string) (*x509.CertPool, error) {
