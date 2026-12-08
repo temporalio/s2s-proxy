@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/server/common/log/tag"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/temporalio/s2s-proxy/collect"
 	"github.com/temporalio/s2s-proxy/common"
 	"github.com/temporalio/s2s-proxy/config"
 	"github.com/temporalio/s2s-proxy/logging"
@@ -61,6 +62,7 @@ type (
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
 		NamespaceExportModes         map[string]*string
 		ReverseNamespaceExportModes  map[string]*string
+		ExportModeRemoteToLocal      collect.StaticBiMap[string, string]
 	}
 )
 
@@ -243,7 +245,7 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	}
 	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
 	exportMode.apply()
-	if err := s.reportNamespaceExportModes(ctx, namespaceID); err != nil {
+	if err := exportMode.report(ctx); err != nil {
 		return nil, err
 	}
 	return resp, nil

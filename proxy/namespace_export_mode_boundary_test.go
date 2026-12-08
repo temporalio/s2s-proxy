@@ -55,7 +55,7 @@ func (s *adminserviceSuite) TestReplicatedNamespaceExportModeBoundaries() {
 			}
 			store := &boundaryMetadataStore{row: row}
 			proxy := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{
-				NamespaceExportModes: map[string]*string{id: boundaryValue(tc.expectedMode)},
+				NamespaceExportModes: map[string]*string{name: boundaryValue(tc.expectedMode)},
 			}}, &ReplicationStreamObserver{})
 			cfg := namespaceReplicationConfig("self-hosted")
 			if tc.detach {

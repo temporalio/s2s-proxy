@@ -276,6 +276,7 @@ func newClusterConnection(
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
 			NamespaceExportModes:            localExportModes,
 			ReverseNamespaceExportModes:     remoteExportModes,
+			ExportModeRemoteToLocal:         nsTranslations.Inverse(),
 		},
 		shardCountConfig:  connConfig.ShardCountConfig,
 		loggers:           cc.loggers,

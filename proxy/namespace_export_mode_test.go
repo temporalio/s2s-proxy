@@ -28,9 +28,10 @@ const exportModeTestID = "11111111-1111-1111-1111-111111111111"
 func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
 	const id = "11111111-1111-1111-1111-111111111111"
 	const otherID = "22222222-2222-2222-2222-222222222222"
+	const name = "orders.account"
 	active, empty := "ACTIVE_ONLY", ""
 	local, remote := (config.NamespaceExportModeOverrides{
-		id: {"local": &active, "remote": nil},
+		name: {"local": &active, "remote": nil},
 	}).ReceiverModes()
 
 	for _, tt := range []struct {
@@ -47,19 +48,23 @@ func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
 			want: map[string]string{namespaceExportModeKey: active, "other": "setting"}},
 		{name: "remote preserves absence", modes: remote, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
 			data: map[string]string{namespaceExportModeKey: active, "other": "setting"}, want: map[string]string{"other": "setting"}},
-		{name: "remote preserves empty value", modes: map[string]*string{id: &empty}, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
+		{name: "remote preserves empty value", modes: map[string]*string{name: &empty}, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
 			want: map[string]string{namespaceExportModeKey: ""}},
 	} {
 		s.Run(tt.name, func() {
 			ctx := context.Background()
-			task := exportModeTask(id, &namespacepb.NamespaceInfo{Id: id, Name: "translated", Data: maps.Clone(tt.data)})
+			task := exportModeTask(id, &namespacepb.NamespaceInfo{Id: id, Name: name, Data: maps.Clone(tt.data)})
 			task.GetNamespaceTaskAttributes().NamespaceOperation = tt.operation
-			other := exportModeTask(otherID, &namespacepb.NamespaceInfo{Id: otherID, Name: "translated", Data: map[string]string{namespaceExportModeKey: "other"}})
+			other := exportModeTask(otherID, &namespacepb.NamespaceInfo{Id: otherID, Name: "another.account", Data: map[string]string{namespaceExportModeKey: "other"}})
+			recreated := exportModeTask(otherID, &namespacepb.NamespaceInfo{Id: otherID, Name: name, Data: maps.Clone(tt.data)})
 			resp := &adminservice.GetNamespaceReplicationMessagesResponse{
-				Messages: &replicationpb.ReplicationMessages{ReplicationTasks: []*replicationpb.ReplicationTask{task, other, {}}, LastRetrievedMessageId: 42},
+				Messages: &replicationpb.ReplicationMessages{
+					ReplicationTasks: []*replicationpb.ReplicationTask{task, other, recreated, {}}, LastRetrievedMessageId: 42,
+				},
 			}
 			want := proto.CloneOf(resp)
 			want.Messages.ReplicationTasks[0].GetNamespaceTaskAttributes().Info.Data = tt.want
+			want.Messages.ReplicationTasks[2].GetNamespaceTaskAttributes().Info.Data = tt.want
 			server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceExportModes: tt.modes}},
 				NewReplicationStreamObserver(log.NewTestLogger()))
 			req := &adminservice.GetNamespaceReplicationMessagesRequest{}
@@ -74,7 +79,10 @@ func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
 		ctx := context.Background()
 		resp := &adminservice.GetNamespaceReplicationMessagesResponse{
 			Messages: &replicationpb.ReplicationMessages{
-				ReplicationTasks: []*replicationpb.ReplicationTask{exportModeTask(id, &namespacepb.NamespaceInfo{Id: id}), exportModeTask(id, nil)},
+				ReplicationTasks: []*replicationpb.ReplicationTask{
+					exportModeTask(id, &namespacepb.NamespaceInfo{Id: id, Name: name}),
+					exportModeTask(id, &namespacepb.NamespaceInfo{Id: otherID, Name: name}),
+				},
 			},
 		}
 		original := proto.CloneOf(resp)
@@ -92,14 +100,15 @@ func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
 func (s *adminserviceSuite) TestEagerNamespaceExportMode() {
 	ctx := context.Background()
 	id := "11111111-1111-1111-1111-111111111111"
+	name := "orders.account"
 	req := &adminservice.GetNamespaceRequest{Attributes: &adminservice.GetNamespaceRequest_Id{Id: id}}
 	resp := &adminservice.GetNamespaceResponse{
-		Info:          &namespacepb.NamespaceInfo{Id: id, Data: map[string]string{namespaceExportModeKey: "ACTIVE_ONLY", "other": "setting"}},
+		Info:          &namespacepb.NamespaceInfo{Id: id, Name: name, Data: map[string]string{namespaceExportModeKey: "ACTIVE_ONLY", "other": "setting"}},
 		ConfigVersion: 17,
 	}
 	want := proto.CloneOf(resp)
 	delete(want.Info.Data, namespaceExportModeKey)
-	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceExportModes: map[string]*string{id: nil}}},
+	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceExportModes: map[string]*string{name: nil}}},
 		NewReplicationStreamObserver(log.NewTestLogger()))
 	s.adminClientMock.EXPECT().GetNamespace(ctx, req).Return(resp, nil)
 	got, err := server.GetNamespace(ctx, req)
@@ -121,7 +130,9 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 		name       string
 		mux        bool
 		enablePeer bool
+		sameName   bool
 	}{
+		{name: "TCP with a shared name", sameName: true},
 		{name: "TCP with one proxy enabled"},
 		{name: "TCP with both proxies enabled", enablePeer: true},
 		{name: "mux with one proxy enabled", mux: true},
@@ -129,8 +140,11 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			addresses := getDynamicPlccAddresses(t)
-			first := exportModeTestCluster{cluster: "first", mode: "ACTIVE_ONLY"}
-			second := exportModeTestCluster{cluster: "second", mode: "DISABLED"}
+			first := exportModeTestCluster{namespace: "orders.account", mode: "ACTIVE_ONLY"}
+			second := exportModeTestCluster{namespace: "orders", mode: "DISABLED"}
+			if tt.sameName {
+				second.namespace = first.namespace
+			}
 			first.start(t, addresses.localTemporalAddr)
 			second.start(t, addresses.remoteTemporalAddr)
 
@@ -145,12 +159,18 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 				remote = makeMuxClusterConfig("second", config.ConnTypeMuxClient, 0, 0, "",
 					addresses.remoteTemporalAddr, addresses.remoteProxyOutbound, addresses.localProxyInbound)
 			}
+			if !tt.sameName {
+				local.NamespaceTranslation.Mappings = []config.StringMapping{{Local: first.namespace, Remote: second.namespace}}
+				if tt.enablePeer {
+					remote.NamespaceTranslation.Mappings = []config.StringMapping{{Local: second.namespace, Remote: first.namespace}}
+				}
+			}
 			local.NamespaceExportModeOverrides = config.NamespaceExportModeOverrides{
-				exportModeTestID: {"local": &first.mode, "remote": &second.mode},
+				first.namespace: {"local": &first.mode, "remote": &second.mode},
 			}
 			if tt.enablePeer {
 				remote.NamespaceExportModeOverrides = config.NamespaceExportModeOverrides{
-					exportModeTestID: {"local": &second.mode, "remote": &first.mode},
+					second.namespace: {"local": &second.mode, "remote": &first.mode},
 				}
 			}
 			for _, cfg := range []config.ClusterConnConfig{local, remote} {
@@ -160,10 +180,12 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 			}
 
 			for _, dir := range []struct {
-				name, addr, mode, readback string
+				name, addr, namespace, mode, readback string
 			}{
-				{name: "first receives", addr: addresses.localProxyOutbound, mode: first.mode, readback: `["ACTIVE_ONLY","DISABLED"]`},
-				{name: "second receives", addr: addresses.remoteProxyOutbound, mode: second.mode, readback: `["DISABLED","ACTIVE_ONLY"]`},
+				{name: "first receives", addr: addresses.localProxyOutbound, namespace: first.namespace,
+					mode: first.mode, readback: `["ACTIVE_ONLY","DISABLED"]`},
+				{name: "second receives", addr: addresses.remoteProxyOutbound, namespace: second.namespace,
+					mode: second.mode, readback: `["DISABLED","ACTIVE_ONLY"]`},
 			} {
 				t.Run(dir.name, func(t *testing.T) {
 					conn, err := grpc.NewClient(dir.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -175,6 +197,7 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 					ctx := metadata.AppendToOutgoingContext(t.Context(), namespaceExportModeHeader, "1")
 					resp, err := client.GetNamespace(ctx, req, grpc.Header(&headers))
 					require.NoError(t, err)
+					require.Equal(t, dir.namespace, resp.GetInfo().GetName())
 					require.Equal(t, dir.mode, resp.GetInfo().GetData()[namespaceExportModeKey])
 					if dir.addr == addresses.localProxyOutbound || tt.enablePeer {
 						require.Equal(t, []string{dir.readback}, headers.Get(namespaceExportModeHeader))
@@ -184,7 +207,9 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 					batch, err := client.GetNamespaceReplicationMessages(t.Context(), &adminservice.GetNamespaceReplicationMessagesRequest{})
 					require.NoError(t, err)
 					require.Len(t, batch.GetMessages().GetReplicationTasks(), 1)
-					require.Equal(t, dir.mode, batch.Messages.ReplicationTasks[0].GetNamespaceTaskAttributes().GetInfo().GetData()[namespaceExportModeKey])
+					info := batch.Messages.ReplicationTasks[0].GetNamespaceTaskAttributes().GetInfo()
+					require.Equal(t, dir.namespace, info.GetName())
+					require.Equal(t, dir.mode, info.GetData()[namespaceExportModeKey])
 				})
 			}
 		})
@@ -193,8 +218,8 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 
 type exportModeTestCluster struct {
 	adminservice.UnimplementedAdminServiceServer
-	cluster string
-	mode    string
+	namespace string
+	mode      string
 }
 
 func (c *exportModeTestCluster) start(t *testing.T, address string) {
@@ -218,5 +243,5 @@ func (c *exportModeTestCluster) GetNamespaceReplicationMessages(context.Context,
 }
 
 func (c *exportModeTestCluster) info() *namespacepb.NamespaceInfo {
-	return &namespacepb.NamespaceInfo{Id: exportModeTestID, Name: c.cluster + "-namespace", Data: map[string]string{namespaceExportModeKey: c.mode}}
+	return &namespacepb.NamespaceInfo{Id: exportModeTestID, Name: c.namespace, Data: map[string]string{namespaceExportModeKey: c.mode}}
 }

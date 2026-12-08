@@ -8,15 +8,15 @@ import (
 )
 
 func TestNamespaceExportModeOverrides(t *testing.T) {
-	const id = "11111111-1111-1111-1111-111111111111"
+	const name = "orders.account"
 	for _, tt := range []struct {
 		name, yaml, err string
 	}{
 		{name: "absent"},
-		{name: "both receivers", yaml: id + ": {local: ACTIVE_ONLY, remote: null}"},
-		{name: "missing receiver", yaml: id + ": {local: ACTIVE_ONLY}", err: "must specify both"},
-		{name: "unknown receiver", yaml: id + ": {local: ACTIVE_ONLY, peer: null}", err: "must specify both"},
-		{name: "namespace name", yaml: "orders: {local: ACTIVE_ONLY, remote: null}", err: "canonical namespace UUID"},
+		{name: "both receivers", yaml: name + ": {local: ACTIVE_ONLY, remote: null}"},
+		{name: "missing receiver", yaml: name + ": {local: ACTIVE_ONLY}", err: "must specify both"},
+		{name: "unknown receiver", yaml: name + ": {local: ACTIVE_ONLY, peer: null}", err: "must specify both"},
+		{name: "empty name", yaml: "\"\": {local: ACTIVE_ONLY, remote: null}", err: "local namespace name must be nonempty"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var cfg ClusterConnConfig
@@ -35,10 +35,10 @@ func TestNamespaceExportModeOverrides(t *testing.T) {
 				require.Empty(t, remote)
 				return
 			}
-			require.NotNil(t, local[id])
-			require.Equal(t, "ACTIVE_ONLY", *local[id])
-			require.Contains(t, remote, id)
-			require.Nil(t, remote[id])
+			require.NotNil(t, local[name])
+			require.Equal(t, "ACTIVE_ONLY", *local[name])
+			require.Contains(t, remote, name)
+			require.Nil(t, remote[name])
 		})
 	}
 }

@@ -17,19 +17,30 @@ const (
 )
 
 type namespaceExportModeRewrite struct {
-	info *namespacepb.NamespaceInfo
-	mode *string
+	info       *namespacepb.NamespaceInfo
+	mode       *string
+	senderMode *string
 }
 
 func (s *adminServiceProxyServer) planNamespaceExportMode(id string, info *namespacepb.NamespaceInfo) (namespaceExportModeRewrite, error) {
-	mode, configured := s.overrides.NamespaceExportModes[id]
+	if len(s.overrides.NamespaceExportModes) == 0 {
+		return namespaceExportModeRewrite{}, nil
+	}
+	name := info.GetName()
+	// The response is still in the serving cluster's naming before the response interceptor.
+	if s.overrides.ExportModeRemoteToLocal != nil {
+		if local, mapped := s.overrides.ExportModeRemoteToLocal.GetExists(name); mapped {
+			name = local
+		}
+	}
+	mode, configured := s.overrides.NamespaceExportModes[name]
 	if !configured {
 		return namespaceExportModeRewrite{}, nil
 	}
-	if info == nil || (info.GetId() != "" && info.GetId() != id) {
-		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode override on %q", id)
+	if info.GetId() != "" && info.GetId() != id {
+		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode override on %q", name)
 	}
-	return namespaceExportModeRewrite{info: info, mode: mode}, nil
+	return namespaceExportModeRewrite{info: info, mode: mode, senderMode: s.overrides.ReverseNamespaceExportModes[name]}, nil
 }
 
 func (r namespaceExportModeRewrite) apply() {
@@ -46,16 +57,11 @@ func (r namespaceExportModeRewrite) apply() {
 	r.info.Data[namespaceExportModeKey] = *r.mode
 }
 
-func (s *adminServiceProxyServer) reportNamespaceExportModes(ctx context.Context, id string) error {
-	if len(metadata.ValueFromIncomingContext(ctx, namespaceExportModeHeader)) == 0 {
+func (r namespaceExportModeRewrite) report(ctx context.Context) error {
+	if r.info == nil || len(metadata.ValueFromIncomingContext(ctx, namespaceExportModeHeader)) == 0 {
 		return nil
 	}
-	receiver, configured := s.overrides.NamespaceExportModes[id]
-	if !configured {
-		return nil
-	}
-	sender := s.overrides.ReverseNamespaceExportModes[id]
-	modes, err := json.Marshal([2]*string{receiver, sender})
+	modes, err := json.Marshal([2]*string{r.mode, r.senderMode})
 	if err != nil {
 		return err
 	}
