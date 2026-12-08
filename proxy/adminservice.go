@@ -59,6 +59,7 @@ type (
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
 		// (internal field name -> customer-provided name). Inbound only.
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
+		NamespaceExportModes         map[string]*string
 	}
 )
 
@@ -227,11 +228,20 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	if err != nil {
 		return nil, err
 	}
+	namespaceID := in0.GetId()
+	if namespaceID == "" {
+		namespaceID = resp.GetInfo().GetId()
+	}
+	exportMode, err := s.planNamespaceExportMode(namespaceID, resp.GetInfo())
+	if err != nil {
+		return nil, err
+	}
 	plan, err := s.planNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), resp.GetFailoverVersion(), resp.GetFailoverHistory())
 	if err != nil {
 		return nil, err
 	}
 	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
+	exportMode.apply()
 	return resp, nil
 }
 
@@ -244,8 +254,9 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 	} else {
 		// Plan every task before changing any, so a rejected batch is returned unmodified.
 		type plannedTask struct {
-			attrs *replicationspb.NamespaceTaskAttributes
-			plan  failoverVersionPlan
+			attrs      *replicationspb.NamespaceTaskAttributes
+			plan       failoverVersionPlan
+			exportMode namespaceExportModeRewrite
 		}
 		var planned []plannedTask
 		for _, task := range resp.GetMessages().GetReplicationTasks() {
@@ -253,14 +264,19 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 			if attrs == nil {
 				continue
 			}
+			exportMode, err := s.planNamespaceExportMode(attrs.GetId(), attrs.GetInfo())
+			if err != nil {
+				return nil, err
+			}
 			plan, err := s.planNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), attrs.GetFailoverVersion(), attrs.GetFailoverHistory())
 			if err != nil {
 				return nil, err
 			}
-			planned = append(planned, plannedTask{attrs, plan})
+			planned = append(planned, plannedTask{attrs: attrs, plan: plan, exportMode: exportMode})
 		}
 		for _, p := range planned {
 			p.plan.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
+			p.exportMode.apply()
 		}
 		if !s.overrides.CustomSearchAttributeAliases.IsEnabled() {
 			return resp, nil

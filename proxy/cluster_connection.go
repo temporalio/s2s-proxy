@@ -229,6 +229,7 @@ func newClusterConnection(
 		}
 	}
 
+	localExportModes, remoteExportModes := connConfig.NamespaceExportModeOverrides.ReceiverModes()
 	inboundCfg := serverConfiguration{
 		name:              sanitizedConnectionName,
 		clusterDefinition: connConfig.Remote,
@@ -244,6 +245,7 @@ func newClusterConnection(
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
 			ReplicationEndpoint:             connConfig.ReplicationEndpoint,
 			CustomSearchAttributeAliases:    connConfig.CustomSearchAttributeAliases,
+			NamespaceExportModes:            remoteExportModes,
 		},
 		// TODO: There is no test checking that ACLPolicy isn't accidentally dropped
 		aclPolicy:         connConfig.ACLPolicy,
@@ -268,12 +270,16 @@ func newClusterConnection(
 		callerNamesLocalNamespaces: true,
 		nsTranslations:             nsTranslations,
 		saTranslations:             saTranslations,
-		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled},
-		shardCountConfig:           connConfig.ShardCountConfig,
-		loggers:                    cc.loggers,
-		shardManager:               cc.shardManager,
-		lcmParameters:              getLCMParameters(connConfig.ShardCountConfig, false),
-		routingParameters:          getRoutingParameters(connConfig.ShardCountConfig, false, "outbound"),
+		overrides: AdminServiceOverrides{
+			FVI:                             connConfig.FVITranslation.Remote,
+			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
+			NamespaceExportModes:            localExportModes,
+		},
+		shardCountConfig:  connConfig.ShardCountConfig,
+		loggers:           cc.loggers,
+		shardManager:      cc.shardManager,
+		lcmParameters:     getLCMParameters(connConfig.ShardCountConfig, false),
+		routingParameters: getRoutingParameters(connConfig.ShardCountConfig, false, "outbound"),
 	}
 	cc.outboundServer, cc.outboundObserver, err = createServer(lifetime, outboundCfg)
 	if err != nil {
