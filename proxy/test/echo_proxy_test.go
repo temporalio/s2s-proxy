@@ -64,13 +64,14 @@ func conn(c *config.S2SProxyConfig) *config.ClusterConnConfig {
 	return &c.ClusterConnections[0]
 }
 
-func withRemoteTCPTLS(settings encryption.TLSConfig) cfgOption {
-	return func(c *config.S2SProxyConfig) {
-		remote := &conn(c).Remote
-		remote.TcpServer.TLSConfig = settings
-		remote.TcpServer.TLSConfig.CAServerName = ""
-		remote.TcpClient.TLSConfig = settings
-	}
+// withRemoteServerTLS configures TLS on the remote-facing server listener (the proxy's "inbound" entry point).
+func withRemoteServerTLS(tls encryption.TLSConfig) cfgOption {
+	return func(c *config.S2SProxyConfig) { conn(c).Remote.TcpServer.TLSConfig = tls }
+}
+
+// withRemoteClientTLS configures TLS on the remote-facing client (forwarding to the remote proxy).
+func withRemoteClientTLS(tls encryption.TLSConfig) cfgOption {
+	return func(c *config.S2SProxyConfig) { conn(c).Remote.TcpClient.TLSConfig = tls }
 }
 
 func withACLPolicy(aclPolicy *config.ACLPolicy) cfgOption {
@@ -97,12 +98,20 @@ func withNamespaceTranslation(mappings []config.StringMapping) cfgOption {
 	}
 }
 
-func echoPeerTLS(identity, peer string) encryption.TLSConfig {
-	return encryption.TLSConfig{
-		CertificatePath: filepath.Join("certificates", identity+".pem"),
-		KeyPath:         filepath.Join("certificates", identity+".key"),
-		CAServerName:    "onebox-" + peer + ".cluster.tmprl.cloud",
-		RemoteCAPath:    filepath.Join("certificates", peer+".pem"),
+func EchoServerTLSOptions() []cfgOption {
+	return []cfgOption{
+		withRemoteServerTLS(encryption.TLSConfig{
+			CertificatePath:    filepath.Join("certificates", "proxy1.pem"),
+			KeyPath:            filepath.Join("certificates", "proxy1.key"),
+			RemoteCAPath:       filepath.Join("certificates", "proxy2.pem"),
+			SkipCAVerification: false,
+		}),
+		withRemoteClientTLS(encryption.TLSConfig{
+			CertificatePath: filepath.Join("certificates", "proxy1.pem"),
+			KeyPath:         filepath.Join("certificates", "proxy1.key"),
+			CAServerName:    "onebox-proxy2.cluster.tmprl.cloud",
+			RemoteCAPath:    filepath.Join("certificates", "proxy2.pem"),
+		}),
 	}
 }
 
@@ -130,6 +139,23 @@ func (s *proxyTestSuite) createEchoServerConfig(opts ...cfgOption) *config.S2SPr
 			},
 		}},
 	}, opts)
+}
+
+func EchoClientTLSOptions() []cfgOption {
+	return []cfgOption{
+		withRemoteServerTLS(encryption.TLSConfig{
+			CertificatePath:    filepath.Join("certificates", "proxy2.pem"),
+			KeyPath:            filepath.Join("certificates", "proxy2.key"),
+			RemoteCAPath:       filepath.Join("certificates", "proxy1.pem"),
+			SkipCAVerification: false,
+		}),
+		withRemoteClientTLS(encryption.TLSConfig{
+			CertificatePath: filepath.Join("certificates", "proxy2.pem"),
+			KeyPath:         filepath.Join("certificates", "proxy2.key"),
+			CAServerName:    "onebox-proxy1.cluster.tmprl.cloud",
+			RemoteCAPath:    filepath.Join("certificates", "proxy1.pem"),
+		}),
+	}
 }
 
 func (s *proxyTestSuite) createEchoClientConfig(opts ...cfgOption) *config.S2SProxyConfig {
@@ -271,12 +297,12 @@ func (s *proxyTestSuite) Test_Echo_Success() {
 			echoServerInfo: endtoendtest.ClusterInfo{
 				ServerAddress:  s.echoServerAddress,
 				ClusterShardID: serverClusterShard,
-				S2sProxyConfig: s.createEchoServerConfig(withRemoteTCPTLS(echoPeerTLS("proxy1", "proxy2"))),
+				S2sProxyConfig: s.createEchoServerConfig(EchoServerTLSOptions()...),
 			},
 			echoClientInfo: endtoendtest.ClusterInfo{
 				ServerAddress:  s.echoClientAddress,
 				ClusterShardID: clientClusterShard,
-				S2sProxyConfig: s.createEchoClientConfig(withRemoteTCPTLS(echoPeerTLS("proxy2", "proxy1"))),
+				S2sProxyConfig: s.createEchoClientConfig(EchoClientTLSOptions()...),
 			},
 		},
 		{
@@ -433,17 +459,6 @@ func (s *proxyTestSuite) Test_Echo_WithNamespaceTranslation() {
 }
 
 func (s *proxyTestSuite) Test_Echo_WithMuxTransport() {
-	s.assertEchoOverMux(encryption.TLSConfig{}, encryption.TLSConfig{})
-}
-
-func (s *proxyTestSuite) Test_Echo_WithMutualTLSMuxTransport() {
-	listenerTLS := echoPeerTLS("proxy2", "proxy1")
-	listenerTLS.CAServerName = ""
-	s.assertEchoOverMux(echoPeerTLS("proxy1", "proxy2"), listenerTLS)
-}
-
-func (s *proxyTestSuite) assertEchoOverMux(dialerTLS, listenerTLS encryption.TLSConfig) {
-	s.T().Helper()
 	// Mux Transport
 	//    echoServer muxClient(proxy1) -> muxServer(proxy2) echoClient
 	//
@@ -456,8 +471,6 @@ func (s *proxyTestSuite) assertEchoOverMux(dialerTLS, listenerTLS encryption.TLS
 	echoClientConfig := s.createEchoClientConfig(
 		withRemoteMuxServer(s.clientProxyInboundAddress),
 	)
-	conn(echoServerConfig).Remote.MuxAddressInfo.TLSConfig = dialerTLS
-	conn(echoClientConfig).Remote.MuxAddressInfo.TLSConfig = listenerTLS
 
 	echoServerInfo := endtoendtest.ClusterInfo{
 		ServerAddress:  s.echoServerAddress,

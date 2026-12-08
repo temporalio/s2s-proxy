@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/server/api/adminservice/v1"
 	"go.temporal.io/server/common/log"
+	"golang.org/x/sync/semaphore"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -88,97 +90,46 @@ func TestMultiClientUpdateState(t *testing.T) {
 }
 
 func TestMultiClientUpdateStateAsyncClient(t *testing.T) {
-	const (
-		requestsPerBatch  = 500
-		originalPeer      = "adminService on mux 0"
-		firstReplacement  = "adminService on mux 1"
-		secondReplacement = "adminService on mux 3"
-	)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	scenario := endtoendtest.NewYamuxGRPCScenario(t, 4, log.NewTestLogger())
-	t.Cleanup(scenario.Close)
-	mcc, err := grpcutil.NewMultiClientConn(ctx, "testconn",
+	scenario := endtoendtest.NewYamuxGRPCScenario(t, 10, log.NewTestLogger())
+	mcc, err := grpcutil.NewMultiClientConn(t.Context(), "testconn",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(`{"loadBalancingPolicy":"round_robin"}`))
 	require.NoError(t, err)
-	mcc.UpdateState(map[string]func() (net.Conn, error){"mux 0": scenario.Muxes[0].ClientMux.Open})
+	connMap := map[string]func() (net.Conn, error){"a mux!": scenario.Muxes[0].ClientMux.Open}
+	mcc.UpdateState(connMap)
 	client := adminservice.NewAdminServiceClient(mcc)
-
-	describePeer := func() (string, error) {
-		response, err := client.DescribeCluster(ctx, &adminservice.DescribeClusterRequest{}, grpc.WaitForReady(true))
-		return response.GetClusterName(), err
-	}
-	type batchResult struct {
-		responses map[string]int
-		err       error
-	}
-	collectBatch := func() batchResult {
-		responses := make(map[string]int)
-		for i := range requestsPerBatch {
-			peer, err := describePeer()
-			if err != nil {
-				return batchResult{err: fmt.Errorf("request %d: %w", i+1, err)}
-			}
-			responses[peer]++
-		}
-		return batchResult{responses: responses}
-	}
-
-	results := make(chan batchResult, 1)
-	topologyUpdated := make(chan struct{})
+	wedge := semaphore.NewWeighted(500)
+	wg := &sync.WaitGroup{}
+	wg.Add(500)
+	responsesCh := make(chan map[string]int)
 	go func() {
-		results <- collectBatch()
-		select {
-		case <-ctx.Done():
-			return
-		case <-topologyUpdated:
+		responses := make(map[string]int, 10)
+		for range 1000 {
+			_ = wedge.Acquire(context.Background(), 1)
+			wg.Done()
+			resp, err := client.DescribeCluster(context.Background(), &adminservice.DescribeClusterRequest{})
+			require.NoError(t, err)
+			responses[resp.ClusterName]++
 		}
-
-		// The two healthy subchannels reach Ready independently. Observe each before measuring distribution.
-		ready := make(map[string]bool)
-		for !ready[firstReplacement] || !ready[secondReplacement] {
-			peer, err := describePeer()
-			if err != nil {
-				results <- batchResult{err: fmt.Errorf("waiting for replacement peers: %w", err)}
-				return
-			}
-			if peer != firstReplacement && peer != secondReplacement {
-				results <- batchResult{err: fmt.Errorf("received a response from unexpected peer %q", peer)}
-				return
-			}
-			ready[peer] = true
-		}
-		results <- collectBatch()
+		responsesCh <- responses
 	}()
-	readBatch := func(phase string) map[string]int {
-		t.Helper()
-		select {
-		case result := <-results:
-			require.NoError(t, result.err, phase)
-			return result.responses
-		case <-ctx.Done():
-			t.Fatalf("%s: %v", phase, ctx.Err())
-			return nil
-		}
-	}
-
-	require.Equal(t, map[string]int{originalPeer: requestsPerBatch}, readBatch("before topology update"))
-
-	scenario.CloseMux(0)
-	scenario.CloseMux(2)
+	wg.Wait()
 	mcc.UpdateState(map[string]func() (net.Conn, error){
 		"mux 1": scenario.Muxes[1].ClientMux.Open,
 		"mux 2": scenario.Muxes[2].ClientMux.Open,
 		"mux 3": scenario.Muxes[3].ClientMux.Open,
 	})
-	close(topologyUpdated)
-
-	responses := readBatch("after topology update")
-	require.Greater(t, responses[firstReplacement], 240, responses)
-	require.Greater(t, responses[secondReplacement], 240, responses)
-	require.Equal(t, requestsPerBatch, responses[firstReplacement]+responses[secondReplacement], responses)
+	scenario.CloseMux(0)
+	scenario.CloseMux(2) // Oh no! mux 2 died!
+	wg.Add(500)
+	wedge.Release(500)
+	responses := <-responsesCh
+	require.Equal(t, responses["adminService on mux 0"], 500, responses)
+	// Requests may not be even between mux 1 and 3, but they will be close
+	require.True(t, responses["adminService on mux 1"] > 240, responses)
+	require.Equal(t, responses["adminService on mux 2"], 0, responses)
+	require.True(t, responses["adminService on mux 3"] > 240, responses)
+	require.Equal(t, responses["adminService on mux 1"]+responses["adminService on mux 3"], 500, responses)
 }
 
 func TestMultiClientWithFailedMuxesAndAsyncUpdates(t *testing.T) {

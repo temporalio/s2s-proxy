@@ -27,8 +27,7 @@ type (
 		RemoteCAPath string `yaml:"remoteCAPath"`
 		// CAServerName must match against the remote host's CA cert
 		CAServerName string `yaml:"caServerName"`
-		// SkipCAVerification disables server certificate verification on clients
-		// and client certificate authentication on servers.
+		// If set to false, SkipCAVerification will skip the CA authentication step
 		SkipCAVerification bool `yaml:"skipCAVerification"`
 	}
 
@@ -45,20 +44,14 @@ var netClient HttpGetter = &http.Client{
 	Timeout: time.Second * 10,
 }
 
-// GetServerTLSConfig returns a nil config when server TLS is disabled. Setting
-// either keypair path or caServerName requires a complete server keypair.
 func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *tls.Config, err error) {
-	hasCertificate := serverConfig.CertificatePath != ""
-	hasKey := serverConfig.KeyPath != ""
-	if !hasCertificate && !hasKey && serverConfig.CAServerName == "" {
-		return nil, nil
-	}
-	if !hasCertificate || !hasKey {
-		return nil, errors.New("server TLS requires both certificatePath and keyPath")
+	if !serverConfig.IsEnabled() {
+		logger.Info("TLS disabled")
+		return
 	}
 
 	tlsConfig = auth.NewEmptyTLSConfig()
-	// Disable tickets on every TLS listener. This makes mTLS clients prove key possession on each connection.
+	// Require a full handshake so mTLS clients prove key possession on every connection.
 	tlsConfig.SessionTicketsDisabled = true
 	if !serverConfig.SkipCAVerification {
 		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
@@ -70,12 +63,14 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 		tlsConfig.ClientAuth = tls.NoClientCert
 	}
 
-	serverCert, err := tls.LoadX509KeyPair(serverConfig.CertificatePath, serverConfig.KeyPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load cert-key pair (%s, %s): %w",
-			serverConfig.CertificatePath, serverConfig.KeyPath, err)
+	if serverConfig.CertificatePath != "" {
+		serverCert, err := tls.LoadX509KeyPair(serverConfig.CertificatePath, serverConfig.KeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load cert-key pair (%s, %s): %w",
+				serverConfig.CertificatePath, serverConfig.KeyPath, err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{serverCert}
 	}
-	tlsConfig.Certificates = []tls.Certificate{serverCert}
 
 	tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		logger.Info("Received TLS handshake",

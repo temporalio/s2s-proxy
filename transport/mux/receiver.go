@@ -3,6 +3,7 @@ package mux
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,7 @@ import (
 
 type receivingConnProvider struct {
 	listener     net.Listener
+	tlsWrapper   func(net.Conn) net.Conn
 	logger       log.Logger
 	metricLabels []string
 	lifetime     context.Context
@@ -34,19 +36,24 @@ type receivingConnProvider struct {
 func NewMuxReceiverProvider(lifetime context.Context, name string, transportFn AddNewMux, connectionCapacity int64, setting config.TCPTLSInfo, metricLabels []string, upstreamLog log.Logger) (MuxProvider, error) {
 	logger := log.With(upstreamLog, tag.NewStringTag("component", "receivingMux"),
 		tag.NewStringTag("listenAddr", setting.ConnectionString), tag.NewStringTag("name", fmt.Sprintf("MuxReceiver-%s", name)))
-	tlsConfig, err := encryption.GetServerTLSConfig(setting.TLSConfig, logger)
-	if err != nil {
-		return nil, err
+	tlsWrapper := func(conn net.Conn) net.Conn { return conn }
+	if tlsCfg := setting.TLSConfig; tlsCfg.IsEnabled() {
+		tlsConfig, err := encryption.GetServerTLSConfig(tlsCfg, logger)
+		if err != nil {
+			return nil, err
+		}
+		if tlsConfig == nil {
+			return nil, errors.New("tls config was nil even though TLS is enabled")
+		}
+		tlsWrapper = func(conn net.Conn) net.Conn { return tls.Server(conn, tlsConfig) }
 	}
 	listener, err := net.Listen("tcp", setting.ConnectionString)
 	if err != nil {
 		return nil, err
 	}
-	if tlsConfig != nil {
-		listener = tls.NewListener(listener, tlsConfig)
-	}
 	connPv := &receivingConnProvider{
 		listener:     listener,
+		tlsWrapper:   tlsWrapper,
 		logger:       logger,
 		metricLabels: metricLabels,
 		lifetime:     lifetime,
@@ -83,7 +90,7 @@ func (r *receivingConnProvider) NewConnection() (net.Conn, error) {
 		return nil, err
 	}
 	r.logger.Info("Accept new connection", tag.NewStringTag("remoteAddr", conn.RemoteAddr().String()))
-	return conn, nil
+	return r.tlsWrapper(conn), nil
 }
 
 // classifyError reduces the cardinality of errors thrown from listener.Accept so that our metrics don't grow unbounded
