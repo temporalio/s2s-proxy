@@ -34,7 +34,7 @@ Within the same network, you can use the S2S-proxy as a simple way to rename a n
 as it migrates into a different cluster. Configure the proxy in TCP mode with the two Temporal servers directly and
 specify the namespace mapping between them.
 
-For S2C, the [namespace export mode override](docs/namespace-export-mode.md) lets the Cloud proxy preserve each receiver's export setting.
+[Namespace export mode preservation](docs/namespace-export-mode.md) keeps each receiving cluster's export setting during namespace replication.
 
 ### Crossing WAN with Mux-mode
 Between two different networks, a server operator can cooperate with a client to connect a cluster between a publicly

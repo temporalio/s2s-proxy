@@ -225,7 +225,7 @@ func TestNewClusterPair(t *testing.T) {
 	describe := func(name string, ifv, fvi int64) *adminservice.DescribeClusterResponse {
 		return &adminservice.DescribeClusterResponse{ClusterName: name, InitialFailoverVersion: ifv, FailoverVersionIncrement: fvi}
 	}
-	c, err := newClusterPair(describe("self-hosted", 1, 7), describe("cloud", 2, 10))
+	c, err := newClusterPair(describe("self-hosted", 1, 7), describe("cloud", 2, 10), true)
 	require.NoError(t, err)
 	require.Equal(t, testClusterPair(), c)
 	for _, tc := range []struct {
@@ -243,7 +243,7 @@ func TestNewClusterPair(t *testing.T) {
 		{"same cluster", describe("cloud", 1, 7), describe("cloud", 2, 10)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := newClusterPair(tc.source, tc.target)
+			_, err := newClusterPair(tc.source, tc.target, true)
 			require.Error(t, err)
 		})
 	}

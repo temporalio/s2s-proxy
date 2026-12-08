@@ -32,18 +32,24 @@ type clusterPair struct {
 	target clusterInfo
 }
 
-func newClusterPair(source, target *adminservice.DescribeClusterResponse) (clusterPair, error) {
+func newClusterPair(source, target *adminservice.DescribeClusterResponse, validateFailoverVersions bool) (clusterPair, error) {
 	c := clusterPair{
 		source: clusterInfo{source.GetClusterName(), source.GetInitialFailoverVersion(), source.GetFailoverVersionIncrement()},
 		target: clusterInfo{target.GetClusterName(), target.GetInitialFailoverVersion(), target.GetFailoverVersionIncrement()},
 	}
+	if c.source.name == "" || c.target.name == "" || c.source.name == c.target.name {
+		return clusterPair{}, fmt.Errorf("clusters %q and %q must have distinct nonempty names", c.source.name, c.target.name)
+	}
+	if !validateFailoverVersions {
+		return c, nil
+	}
 	for _, info := range []clusterInfo{c.source, c.target} {
-		if info.name == "" || info.failoverVersionIncrement <= 0 || info.initialFailoverVersion <= 0 || info.initialFailoverVersion >= info.failoverVersionIncrement {
+		if info.failoverVersionIncrement <= 0 || info.initialFailoverVersion <= 0 || info.initialFailoverVersion >= info.failoverVersionIncrement {
 			return clusterPair{}, fmt.Errorf("invalid failover version settings for cluster %q: initial version %d, increment %d", info.name, info.initialFailoverVersion, info.failoverVersionIncrement)
 		}
 	}
-	if c.source.name == c.target.name || c.source.initialFailoverVersion == c.target.initialFailoverVersion {
-		return clusterPair{}, fmt.Errorf("clusters %q and %q must have different names and initial failover versions", c.source.name, c.target.name)
+	if c.source.initialFailoverVersion == c.target.initialFailoverVersion {
+		return clusterPair{}, fmt.Errorf("clusters %q and %q must have different initial failover versions", c.source.name, c.target.name)
 	}
 	// Each initial version must be below the other cluster's increment. Otherwise
 	// every version one cluster owns can also be owned by the other, and no
@@ -176,9 +182,8 @@ func (c clusterPair) plan(ns string, replicationConfig *replicationpb.NamespaceR
 	}
 }
 
-// loadClusterPair fetches both clusters' failover version settings once
-// and caches them; they never change for a cluster. The translation header makes
-// a proxy on the path return raw values instead of its FVI override.
+// loadClusterPair caches both clusters' names and failover version settings.
+// The translation header asks proxies on the path to return the raw values.
 func (s *adminServiceProxyServer) loadClusterPair(ctx context.Context) (clusterPair, error) {
 	s.clusterPairMu.Lock()
 	defer s.clusterPairMu.Unlock()
@@ -188,17 +193,20 @@ func (s *adminServiceProxyServer) loadClusterPair(ctx context.Context) (clusterP
 	ctx = metadata.AppendToOutgoingContext(ctx, common.RequestTranslationHeaderName, "false")
 	source, err := s.adminClient.DescribeCluster(ctx, &adminservice.DescribeClusterRequest{})
 	if err != nil {
-		return clusterPair{}, fmt.Errorf("describe source cluster for failover version rewrite: %w", err)
+		return clusterPair{}, fmt.Errorf("describe source cluster: %w", err)
 	}
 	target, err := s.adminClientReverse.DescribeCluster(ctx, &adminservice.DescribeClusterRequest{})
 	if err != nil {
-		return clusterPair{}, fmt.Errorf("describe target cluster for failover version rewrite: %w", err)
+		return clusterPair{}, fmt.Errorf("describe target cluster: %w", err)
 	}
-	c, err := newClusterPair(source, target)
+	c, err := newClusterPair(source, target, s.overrides.RewriteNamespaceFailoverVersion)
 	if err != nil {
 		return clusterPair{}, err
 	}
 	s.cachedClusterPair = &c
+	if !s.overrides.RewriteNamespaceFailoverVersion {
+		return c, nil
+	}
 	logger := s.loggers.Get(logging.AdminService)
 	tags := []tag.Tag{
 		tag.NewStringTag("source-cluster", c.source.name), tag.NewInt64("source-initial-version", c.source.initialFailoverVersion), tag.NewInt64("source-increment", c.source.failoverVersionIncrement),

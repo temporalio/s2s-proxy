@@ -1,33 +1,28 @@
-# Namespace export mode during S2C
+# Preserve namespace export mode
 
-Namespace replication sends a full metadata snapshot. A newer snapshot can
-replace the receiving cluster's export mode even when the key is absent from
-the snapshot. Configure the desired value for each receiver on the Cloud-side
-proxy connection.
+Namespace replication can replace the receiving cluster's namespace metadata
+with a snapshot from another cluster. Enable preservation on a cluster
+connection to keep each receiver's own `__temporal-export-mode` value for all
+namespaces replicated between the connected clusters.
 
 ```yaml
 clusterConnections:
-  - name: migration
-    # Existing local and remote cluster connection settings.
-    namespaceExportModeOverrides:
-      "11111111-1111-1111-1111-111111111111":
-        local: ACTIVE_ONLY
-        remote: null
+  - name: replication
+    # Existing local and remote cluster settings.
+    preserveNamespaceExportMode: true
 ```
 
-Use the replicated namespace UUID. In this example the local receiver is Cloud
-and the remote receiver is self-hosted. Set both values explicitly. Use `null`
-when the receiver's key should be absent, or quote `""` to preserve an empty value.
-Derive the Cloud value from the existing Cloud sink and use the self-hosted
-value observed before Start.
+One proxy on the bidirectional replication path is sufficient. If both proxies
+enable preservation, they read the same receiver and produce the same result
+while its export setting stays stable.
 
-Configure only the Cloud-side proxy for S2C. It rewrites responses in both
-directions, so the customer proxy needs no configuration or upgrade. If both
-proxies use the override, configure the same value for each receiver. Swap
-`local` and `remote` on the other proxy because the labels are relative to that
-proxy. Reapplying the same value has the same result.
+For queued namespace snapshots and eager `GetNamespace` responses that list
+both clusters, the proxy reads the receiving namespace by ID with
+`DescribeNamespace`. An absent key stays absent. A new replica starts without
+the key. A failed receiver read returns a retryable error. The connection must
+allow the proxy to call `DescribeCluster` and `DescribeNamespace`.
 
-Install the policy on all serving Cloud-side instances before replication
-attaches. Keep it through handover and handback and until replication is
-detached and older snapshots can no longer apply. The rewrite covers queued
-namespace tasks and eager namespace responses.
+Set export on each cluster through its usual configuration. Serialize export
+mode changes with namespace replication when exact preservation is required.
+The proxy reads the receiver before the receiver applies the snapshot, so a
+local change made between those operations can race with replication.
