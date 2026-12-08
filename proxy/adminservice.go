@@ -59,7 +59,8 @@ type (
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
 		// (internal field name -> customer-provided name). Inbound only.
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
-		exportModeReceiver           namespaceDescriber
+		NamespaceExportModes         map[string]*string
+		ReverseNamespaceExportModes  map[string]*string
 	}
 )
 
@@ -232,7 +233,7 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	if namespaceID == "" {
 		namespaceID = resp.GetInfo().GetId()
 	}
-	exportMode, err := s.planNamespaceExportMode(ctx, namespaceID, resp.GetInfo(), resp.GetReplicationConfig(), nil)
+	exportMode, err := s.planNamespaceExportMode(namespaceID, resp.GetInfo())
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +243,9 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	}
 	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
 	exportMode.apply()
+	if err := s.reportNamespaceExportModes(ctx, namespaceID); err != nil {
+		return nil, err
+	}
 	return resp, nil
 }
 
@@ -259,16 +263,12 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 			exportMode namespaceExportModeRewrite
 		}
 		var planned []plannedTask
-		var exportModes map[string]namespaceExportMode
-		if s.overrides.exportModeReceiver != nil {
-			exportModes = make(map[string]namespaceExportMode)
-		}
 		for _, task := range resp.GetMessages().GetReplicationTasks() {
 			attrs := task.GetNamespaceTaskAttributes()
 			if attrs == nil {
 				continue
 			}
-			exportMode, err := s.planNamespaceExportMode(ctx, attrs.GetId(), attrs.GetInfo(), attrs.GetReplicationConfig(), exportModes)
+			exportMode, err := s.planNamespaceExportMode(attrs.GetId(), attrs.GetInfo())
 			if err != nil {
 				return nil, err
 			}

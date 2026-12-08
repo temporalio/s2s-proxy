@@ -2,97 +2,62 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 
 	namespacepb "go.temporal.io/api/namespace/v1"
-	replicationpb "go.temporal.io/api/replication/v1"
-	"go.temporal.io/api/workflowservice/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
-const namespaceExportModeKey = "__temporal-export-mode"
-
-type namespaceExportMode struct {
-	value   string
-	present bool
-}
+const (
+	namespaceExportModeKey    = "__temporal-export-mode"
+	namespaceExportModeHeader = "temporal-namespace-export-modes-bin"
+)
 
 type namespaceExportModeRewrite struct {
 	info *namespacepb.NamespaceInfo
-	mode namespaceExportMode
+	mode *string
 }
 
-func (s *adminServiceProxyServer) planNamespaceExportMode(
-	ctx context.Context,
-	id string,
-	info *namespacepb.NamespaceInfo,
-	replicationConfig *replicationpb.NamespaceReplicationConfig,
-	modes map[string]namespaceExportMode,
-) (namespaceExportModeRewrite, error) {
-	if s.overrides.exportModeReceiver == nil || len(replicationConfig.GetClusters()) < 2 {
+func (s *adminServiceProxyServer) planNamespaceExportMode(id string, info *namespacepb.NamespaceInfo) (namespaceExportModeRewrite, error) {
+	mode, configured := s.overrides.NamespaceExportModes[id]
+	if !configured {
 		return namespaceExportModeRewrite{}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, namespaceLookupTimeout)
-	defer cancel()
-
-	pair, err := s.loadClusterPair(ctx)
-	if err != nil {
-		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "resolve clusters for namespace export mode preservation: %v", err)
+	if info == nil || (info.GetId() != "" && info.GetId() != id) {
+		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode override on %q", id)
 	}
-	var hasSource, hasTarget bool
-	for _, cluster := range replicationConfig.GetClusters() {
-		hasSource = hasSource || cluster.GetClusterName() == pair.source.name
-		hasTarget = hasTarget || cluster.GetClusterName() == pair.target.name
-	}
-	if !hasSource || !hasTarget {
-		return namespaceExportModeRewrite{}, nil
-	}
-	if id == "" || info == nil || (info.GetId() != "" && info.GetId() != id) {
-		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode preservation on %q", id)
-	}
-
-	mode, ok := modes[id]
-	if !ok {
-		mode, err = s.receiveNamespaceExportMode(ctx, id)
-		if err != nil {
-			return namespaceExportModeRewrite{}, err
-		}
-		if modes != nil {
-			modes[id] = mode
-		}
-	}
-
 	return namespaceExportModeRewrite{info: info, mode: mode}, nil
-}
-
-func (s *adminServiceProxyServer) receiveNamespaceExportMode(ctx context.Context, id string) (namespaceExportMode, error) {
-	// Read the receiving cluster's own value, including during handover.
-	ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs(DCRedirectionContextHeaderName, "false"))
-	resp, err := s.overrides.exportModeReceiver.DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Id: id})
-	if namespaceMissing(err) {
-		return namespaceExportMode{}, nil
-	}
-	if err != nil {
-		return namespaceExportMode{}, status.Errorf(codes.Unavailable, "read receiver export mode for namespace %q: %v", id, err)
-	}
-	if resp.GetNamespaceInfo().GetId() != id {
-		return namespaceExportMode{}, status.Errorf(codes.Unavailable, "receiver namespace ID does not match %q", id)
-	}
-	value, present := resp.GetNamespaceInfo().GetData()[namespaceExportModeKey]
-	return namespaceExportMode{value: value, present: present}, nil
 }
 
 func (r namespaceExportModeRewrite) apply() {
 	if r.info == nil {
 		return
 	}
-	if !r.mode.present {
+	if r.mode == nil {
 		delete(r.info.Data, namespaceExportModeKey)
 		return
 	}
 	if r.info.Data == nil {
 		r.info.Data = make(map[string]string, 1)
 	}
-	r.info.Data[namespaceExportModeKey] = r.mode.value
+	r.info.Data[namespaceExportModeKey] = *r.mode
+}
+
+func (s *adminServiceProxyServer) reportNamespaceExportModes(ctx context.Context, id string) error {
+	if len(metadata.ValueFromIncomingContext(ctx, namespaceExportModeHeader)) == 0 {
+		return nil
+	}
+	receiver, configured := s.overrides.NamespaceExportModes[id]
+	if !configured {
+		return nil
+	}
+	sender := s.overrides.ReverseNamespaceExportModes[id]
+	modes, err := json.Marshal([2]*string{receiver, sender})
+	if err != nil {
+		return err
+	}
+	return grpc.SetHeader(ctx, metadata.Pairs(namespaceExportModeHeader, string(modes)))
 }

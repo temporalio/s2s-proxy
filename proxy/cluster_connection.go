@@ -124,13 +124,12 @@ type (
 		// not and needs nsTranslations applied first. See stampAndTranslate.
 		callerNamesLocalNamespaces bool
 		// nsTranslations and saTranslations are used to translate namespace and search attribute names.
-		nsTranslations              collect.StaticBiMap[string, string]
-		saTranslations              config.SearchAttributeTranslation
-		overrides                   AdminServiceOverrides
-		preserveNamespaceExportMode bool
-		aclPolicy                   *config.ACLPolicy
-		shardCountConfig            config.ShardCountConfig
-		loggers                     logging.LoggerProvider
+		nsTranslations   collect.StaticBiMap[string, string]
+		saTranslations   config.SearchAttributeTranslation
+		overrides        AdminServiceOverrides
+		aclPolicy        *config.ACLPolicy
+		shardCountConfig config.ShardCountConfig
+		loggers          logging.LoggerProvider
 
 		shardManager      ShardManager
 		lcmParameters     LCMParameters
@@ -230,6 +229,7 @@ func newClusterConnection(
 		}
 	}
 
+	localExportModes, remoteExportModes := connConfig.NamespaceExportModeOverrides.ReceiverModes()
 	inboundCfg := serverConfiguration{
 		name:              sanitizedConnectionName,
 		clusterDefinition: connConfig.Remote,
@@ -245,8 +245,9 @@ func newClusterConnection(
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
 			ReplicationEndpoint:             connConfig.ReplicationEndpoint,
 			CustomSearchAttributeAliases:    connConfig.CustomSearchAttributeAliases,
+			NamespaceExportModes:            remoteExportModes,
+			ReverseNamespaceExportModes:     localExportModes,
 		},
-		preserveNamespaceExportMode: connConfig.PreserveNamespaceExportMode,
 		// TODO: There is no test checking that ACLPolicy isn't accidentally dropped
 		aclPolicy:         connConfig.ACLPolicy,
 		shardCountConfig:  connConfig.ShardCountConfig,
@@ -273,13 +274,14 @@ func newClusterConnection(
 		overrides: AdminServiceOverrides{
 			FVI:                             connConfig.FVITranslation.Remote,
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
+			NamespaceExportModes:            localExportModes,
+			ReverseNamespaceExportModes:     remoteExportModes,
 		},
-		preserveNamespaceExportMode: connConfig.PreserveNamespaceExportMode,
-		shardCountConfig:            connConfig.ShardCountConfig,
-		loggers:                     cc.loggers,
-		shardManager:                cc.shardManager,
-		lcmParameters:               getLCMParameters(connConfig.ShardCountConfig, false),
-		routingParameters:           getRoutingParameters(connConfig.ShardCountConfig, false, "outbound"),
+		shardCountConfig:  connConfig.ShardCountConfig,
+		loggers:           cc.loggers,
+		shardManager:      cc.shardManager,
+		lcmParameters:     getLCMParameters(connConfig.ShardCountConfig, false),
+		routingParameters: getRoutingParameters(connConfig.ShardCountConfig, false, "outbound"),
 	}
 	cc.outboundServer, cc.outboundObserver, err = createServer(lifetime, outboundCfg)
 	if err != nil {
@@ -610,9 +612,6 @@ func buildProxyServer(c serverConfiguration, tlsConfig encryption.TLSConfig, obs
 	}
 	server := grpc.NewServer(serverOpts...)
 
-	if c.preserveNamespaceExportMode {
-		c.overrides.exportModeReceiver = workflowservice.NewWorkflowServiceClient(c.managedClient.payloadConn())
-	}
 	adminServiceImpl := NewAdminServiceProxyServer(
 		fmt.Sprintf("%sAdminService", c.directionLabel),
 		adminservice.NewAdminServiceClient(c.client.adminConn()),
