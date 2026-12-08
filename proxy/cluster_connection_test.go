@@ -307,7 +307,7 @@ func runNamespaceChain(
 	return stamped, handlerSaw
 }
 
-func TestServerStartupRejectsIncompleteTLSKeypairs(t *testing.T) {
+func TestServerStartupRequiresTLSKeypair(t *testing.T) {
 	logger := log.NewNoopLogger()
 	nsTranslations, err := (&config.StringTranslator{}).AsLocalToRemoteBiMap()
 	require.NoError(t, err)
@@ -321,13 +321,16 @@ func TestServerStartupRejectsIncompleteTLSKeypairs(t *testing.T) {
 	}{
 		{name: "certificate only", tls: encryption.TLSConfig{CertificatePath: "cert.pem"}},
 		{name: "key only", tls: encryption.TLSConfig{KeyPath: "key.pem"}},
+		{name: "server name only", tls: encryption.TLSConfig{CAServerName: "server.example", SkipCAVerification: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const expectedError = "server TLS requires both certificatePath and keyPath"
-			_, err := makeServerOptions(server, test.tls)
+			settings := config.TCPTLSInfo{ConnectionString: "127.0.0.1:0", TLSConfig: test.tls}
+			tcpServer := server
+			tcpServer.clusterDefinition.TcpServer = settings
+			_, _, err := createTCPServer(t.Context(), tcpServer)
 			require.ErrorContains(t, err, expectedError, "gRPC server")
 
-			settings := config.TCPTLSInfo{ConnectionString: "127.0.0.1:0", TLSConfig: test.tls}
 			metricLabels := []string{settings.ConnectionString, string(config.ConnTypeMuxServer), t.Name()}
 			_, err = mux.NewMuxReceiverProvider(t.Context(), t.Name(), nil, 1, settings, metricLabels, logger)
 			require.ErrorContains(t, err, expectedError, "TCP mux receiver")

@@ -23,7 +23,6 @@ import (
 
 type receivingConnProvider struct {
 	listener     net.Listener
-	tlsWrapper   func(net.Conn) net.Conn
 	logger       log.Logger
 	metricLabels []string
 	lifetime     context.Context
@@ -39,17 +38,15 @@ func NewMuxReceiverProvider(lifetime context.Context, name string, transportFn A
 	if err != nil {
 		return nil, err
 	}
-	tlsWrapper := func(conn net.Conn) net.Conn { return conn }
-	if tlsConfig != nil {
-		tlsWrapper = func(conn net.Conn) net.Conn { return tls.Server(conn, tlsConfig) }
-	}
 	listener, err := net.Listen("tcp", setting.ConnectionString)
 	if err != nil {
 		return nil, err
 	}
+	if tlsConfig != nil {
+		listener = tls.NewListener(listener, tlsConfig)
+	}
 	connPv := &receivingConnProvider{
 		listener:     listener,
-		tlsWrapper:   tlsWrapper,
 		logger:       logger,
 		metricLabels: metricLabels,
 		lifetime:     lifetime,
@@ -86,7 +83,7 @@ func (r *receivingConnProvider) NewConnection() (net.Conn, error) {
 		return nil, err
 	}
 	r.logger.Info("Accept new connection", tag.NewStringTag("remoteAddr", conn.RemoteAddr().String()))
-	return r.tlsWrapper(conn), nil
+	return conn, nil
 }
 
 // classifyError reduces the cardinality of errors thrown from listener.Accept so that our metrics don't grow unbounded

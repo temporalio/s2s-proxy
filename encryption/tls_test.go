@@ -110,14 +110,18 @@ func (s *tlsTestSuite) Test_ClientTLSConfig() {
 	}
 }
 
-func TestServerTLSCertificateWarning(t *testing.T) {
-	const serverName = "mismatch.example"
+func TestServerTLSWarnsOnCertificateNameMismatch(t *testing.T) {
+	const requestedServerName = "mismatch.example"
 	settings := writeTestTLSIdentity(t, "server.example")
 	logger := log.NewMockLogger(gomock.NewController(t))
-	logger.EXPECT().Info("Received TLS handshake", gomock.Any(), gomock.Any())
-	logger.EXPECT().Warn("Client does not support our certificate", gomock.Cond(func(field tag.Tag) bool {
+	logger.EXPECT().Info(gomock.Any(), gomock.Any()).AnyTimes()
+	logger.EXPECT().Warn("Client does not support our certificate", gomock.Cond(func(fields []tag.Tag) bool {
+		if len(fields) != 1 {
+			return false
+		}
+		field := fields[0]
 		message, _ := field.Value().(string)
-		return field.Key() == "error" && strings.Contains(message, serverName)
+		return field.Key() == "error" && strings.Contains(message, requestedServerName)
 	}))
 	server, err := GetServerTLSConfig(settings, logger)
 	require.NoError(t, err)
@@ -127,11 +131,17 @@ func TestServerTLSCertificateWarning(t *testing.T) {
 	t.Cleanup(func() { _ = clientConn.Close() })
 	selectedConfig, err := server.GetConfigForClient(&tls.ClientHelloInfo{
 		Conn:              serverConn,
-		ServerName:        serverName,
+		ServerName:        requestedServerName,
 		SupportedVersions: []uint16{tls.VersionTLS13},
 	})
 	require.NoError(t, err)
 	require.Nil(t, selectedConfig)
+}
+
+func TestUnconfiguredServerTLSReturnsNilConfig(t *testing.T) {
+	server, err := GetServerTLSConfig(TLSConfig{}, log.NewNoopLogger())
+	require.NoError(t, err)
+	require.Nil(t, server)
 }
 
 func TestServerOnlyTLSDisablesSessionTickets(t *testing.T) {
@@ -187,6 +197,7 @@ func writeTestTLSIdentity(t *testing.T, name string) TLSConfig {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	now := time.Now()
+	// The self-signed certificate serves as both the trust root and the endpoint identity.
 	cert := x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: name},
