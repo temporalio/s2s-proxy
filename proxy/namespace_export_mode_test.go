@@ -127,16 +127,19 @@ func exportModeTask(id string, info *namespacepb.NamespaceInfo) *replicationpb.R
 
 func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		mux        bool
-		enablePeer bool
-		sameName   bool
+		name        string
+		mux         bool
+		enablePeer  bool
+		sameName    bool
+		defaultOnly bool
 	}{
 		{name: "TCP with a shared name", sameName: true},
 		{name: "TCP with one proxy enabled"},
 		{name: "TCP with both proxies enabled", enablePeer: true},
+		{name: "TCP with a connection default", defaultOnly: true},
 		{name: "mux with one proxy enabled", mux: true},
 		{name: "mux with both proxies enabled", mux: true, enablePeer: true},
+		{name: "mux with a connection default on both proxies", mux: true, enablePeer: true, defaultOnly: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			addresses := getDynamicPlccAddresses(t)
@@ -165,12 +168,20 @@ func TestNamespaceExportModeThroughProxyConnections(t *testing.T) {
 					remote.NamespaceTranslation.Mappings = []config.StringMapping{{Local: second.namespace, Remote: first.namespace}}
 				}
 			}
-			local.NamespaceExportModeOverrides = config.NamespaceExportModeOverrides{
-				first.namespace: {"local": &first.mode, "remote": &second.mode},
-			}
-			if tt.enablePeer {
-				remote.NamespaceExportModeOverrides = config.NamespaceExportModeOverrides{
-					second.namespace: {"local": &second.mode, "remote": &first.mode},
+			if tt.defaultOnly {
+				local.DefaultNamespaceExportModes = config.NamespaceExportModes{"local": &first.mode, "remote": &second.mode}
+				if tt.enablePeer {
+					remote.DefaultNamespaceExportModes = config.NamespaceExportModes{"local": &second.mode, "remote": &first.mode}
+				}
+			} else {
+				local.DefaultNamespaceExportModes = config.NamespaceExportModes{"local": nil, "remote": nil}
+				local.NamespaceExportModeOverrides = config.NamespaceExportModeOverrides{
+					first.namespace: {"local": &first.mode, "remote": &second.mode},
+				}
+				if tt.enablePeer {
+					remote.NamespaceExportModeOverrides = config.NamespaceExportModeOverrides{
+						second.namespace: {"local": &second.mode, "remote": &first.mode},
+					}
 				}
 			}
 			for _, cfg := range []config.ClusterConnConfig{local, remote} {

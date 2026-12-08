@@ -100,6 +100,39 @@ func (s *adminserviceSuite) TestReplicatedNamespaceExportModeBoundaries() {
 	}
 }
 
+func (s *adminserviceSuite) TestLateDefaultExportSnapshotAfterConfirm() {
+	ctx := s.T().Context()
+	id, name := exportModeTestID, "boundary-namespace"
+	active := "ACTIVE_ONLY"
+	proxy := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{
+		DefaultNamespaceExportModes: &[2]*string{&active, nil},
+	}}, &ReplicationStreamObserver{})
+	req := &adminservice.GetNamespaceReplicationMessagesRequest{}
+	attrs := &replicationspb.NamespaceTaskAttributes{
+		NamespaceOperation: enumsspb.NAMESPACE_OPERATION_UPDATE,
+		Id:                 id,
+		Info:               &namespacepb.NamespaceInfo{Id: id, Name: name, State: enumspb.NAMESPACE_STATE_REGISTERED},
+		Config:             &namespacepb.NamespaceConfig{},
+		ReplicationConfig:  namespaceReplicationConfig("self-hosted"),
+		ConfigVersion:      15,
+	}
+	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(ctx, req).Return(namespaceMessages(attrs), nil)
+	resp, err := proxy.GetNamespaceReplicationMessages(ctx, req)
+	s.Require().NoError(err)
+	task := resp.GetMessages().GetReplicationTasks()[0].GetNamespaceTaskAttributes()
+	s.Require().Equal(active, task.GetInfo().GetData()[namespaceExportModeKey])
+
+	store := &boundaryMetadataStore{row: &persistencespb.NamespaceDetail{
+		Info:              &persistencespb.NamespaceInfo{Id: id, Name: name, Data: boundaryMode("DISABLED")},
+		Config:            &persistencespb.NamespaceConfig{},
+		ReplicationConfig: &persistencespb.NamespaceReplicationConfig{ActiveClusterName: "cloud", Clusters: []string{"cloud"}},
+		ConfigVersion:     16,
+	}}
+	executor := nsreplication.NewTaskExecutor("cloud", store, nsreplication.NewNoopDataMerger(), nsreplication.NewDefaultAdmitter(), log.NewTestLogger(), testhooks.TestHooks{})
+	s.Require().NoError(executor.Execute(ctx, task))
+	s.Equal("DISABLED", store.row.GetInfo().GetData()[namespaceExportModeKey])
+}
+
 func boundaryMode(mode string) map[string]string {
 	if mode == "" {
 		return nil

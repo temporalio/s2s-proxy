@@ -23,7 +23,7 @@ type namespaceExportModeRewrite struct {
 }
 
 func (s *adminServiceProxyServer) planNamespaceExportMode(id string, info *namespacepb.NamespaceInfo) (namespaceExportModeRewrite, error) {
-	if len(s.overrides.NamespaceExportModes) == 0 {
+	if info.GetName() == "" || (len(s.overrides.NamespaceExportModes) == 0 && s.overrides.DefaultNamespaceExportModes == nil) {
 		return namespaceExportModeRewrite{}, nil
 	}
 	name := info.GetName()
@@ -34,13 +34,17 @@ func (s *adminServiceProxyServer) planNamespaceExportMode(id string, info *names
 		}
 	}
 	mode, configured := s.overrides.NamespaceExportModes[name]
+	sender := s.overrides.ReverseNamespaceExportModes[name]
+	if defaults := s.overrides.DefaultNamespaceExportModes; !configured && defaults != nil {
+		mode, sender, configured = defaults[0], defaults[1], true
+	}
 	if !configured {
 		return namespaceExportModeRewrite{}, nil
 	}
 	if info.GetId() != "" && info.GetId() != id {
 		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode override on %q", name)
 	}
-	return namespaceExportModeRewrite{info: info, mode: mode, senderMode: s.overrides.ReverseNamespaceExportModes[name]}, nil
+	return namespaceExportModeRewrite{info: info, mode: mode, senderMode: sender}, nil
 }
 
 func (r namespaceExportModeRewrite) apply() {

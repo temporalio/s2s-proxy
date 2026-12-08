@@ -42,3 +42,28 @@ func TestNamespaceExportModeOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultNamespaceExportModes(t *testing.T) {
+	for _, tt := range []struct {
+		name, value string
+		wantError   bool
+	}{
+		{name: "unset"},
+		{name: "active with remote absent", value: "{local: ACTIVE_ONLY, remote: null}"},
+		{name: "both absent", value: "{local: null, remote: null}"},
+		{name: "missing receiver", value: "{local: ACTIVE_ONLY}", wantError: true},
+		{name: "empty map", value: "{}", wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg ClusterConnConfig
+			if tt.value != "" {
+				require.NoError(t, yaml.Unmarshal([]byte("defaultNamespaceExportModes: "+tt.value), &cfg))
+			}
+			if tt.wantError {
+				require.ErrorContains(t, cfg.Validate(), "must specify both")
+				return
+			}
+			require.NoError(t, cfg.Validate())
+		})
+	}
+}

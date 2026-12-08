@@ -18,6 +18,7 @@ type (
 		Remote                          ClusterDefinition               `yaml:"remote"`
 		ReplicationEndpoint             string                          `yaml:"replicationEndpoint"`
 		NamespaceFailoverVersionRewrite NamespaceFailoverVersionRewrite `yaml:"namespaceFailoverVersionRewrite"`
+		DefaultNamespaceExportModes     NamespaceExportModes            `yaml:"defaultNamespaceExportModes"`
 		NamespaceExportModeOverrides    NamespaceExportModeOverrides    `yaml:"namespaceExportModeOverrides"`
 		FVITranslation                  IntMapping                      `yaml:"failoverVersionIncrementTranslation"`
 		ACLPolicy                       *ACLPolicy                      `yaml:"aclPolicy"`
@@ -129,6 +130,7 @@ func (c *ClusterConnConfig) Validate() error {
 	return validation.Validate(
 		"",
 		validation.Nested("encryption", &c.EncryptionConfig),
+		validation.Field("defaultNamespaceExportModes", c.DefaultNamespaceExportModes, NamespaceExportModes.validateDefault),
 		validation.Field("namespaceExportModeOverrides", c.NamespaceExportModeOverrides, NamespaceExportModeOverrides.validate),
 		validation.Nested("local.keepalive", c.Local.Keepalive),
 		validation.Nested("remote.keepalive", c.Remote.Keepalive),

@@ -60,9 +60,11 @@ type (
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
 		// (internal field name -> customer-provided name). Inbound only.
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
-		NamespaceExportModes         map[string]*string
-		ReverseNamespaceExportModes  map[string]*string
-		ExportModeRemoteToLocal      collect.StaticBiMap[string, string]
+		// DefaultNamespaceExportModes is ordered by receiver, then sender.
+		DefaultNamespaceExportModes *[2]*string
+		NamespaceExportModes        map[string]*string
+		ReverseNamespaceExportModes map[string]*string
+		ExportModeRemoteToLocal     collect.StaticBiMap[string, string]
 	}
 )
 
