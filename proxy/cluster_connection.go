@@ -525,12 +525,13 @@ func createTCPServer(lifetime context.Context, c serverConfiguration) (contextAw
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid configuration for inbound server: %w", err)
 	}
-	// Ending the lifetime releases the port.
-	context.AfterFunc(lifetime, func() { _ = listener.Close() })
 	grpcServer, err := buildProxyServer(c, c.clusterDefinition.TcpServer.TLSConfig, observer.ReportStreamValue, lifetime)
 	if err != nil {
+		_ = listener.Close()
 		return nil, nil, fmt.Errorf("failed to create inbound server: %w", err)
 	}
+	// Ending the lifetime releases the port.
+	context.AfterFunc(lifetime, func() { _ = listener.Close() })
 	server := &simpleGRPCServer{
 		name:     c.name,
 		lifetime: lifetime,
@@ -640,7 +641,7 @@ func buildProxyServer(c serverConfiguration, tlsConfig encryption.TLSConfig, obs
 	return server, nil
 }
 
-func makeServerOptions(c serverConfiguration, tlsConfig encryption.TLSConfig) ([]grpc.ServerOption, error) {
+func makeServerOptions(c serverConfiguration, tlsSettings encryption.TLSConfig) ([]grpc.ServerOption, error) {
 	var unaryInterceptors []grpc.UnaryServerInterceptor
 	var streamInterceptors []grpc.StreamServerInterceptor
 	labelGenerator := grpcprom.WithLabelsFromContext(func(_ context.Context) (labels prometheus.Labels) {
@@ -691,17 +692,18 @@ func makeServerOptions(c serverConfiguration, tlsConfig encryption.TLSConfig) ([
 	}
 	opts = append(opts, serverKeepaliveOptions(c.clusterDefinition.ServerKeepalive())...)
 
-	if tlsConfig.IsEnabled() {
-		c.loggers.Get(LogTLSHandshake).Info("TLS is enabled", tag.NewStringTag("direction", c.directionLabel),
+	tlsLogger := c.loggers.Get(LogTLSHandshake)
+	tlsConfig, err := encryption.GetServerTLSConfig(tlsSettings, log.With(tlsLogger,
+		tag.NewStringTag("name", fmt.Sprintf("Server %s-%s", c.name, c.directionLabel))))
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig != nil {
+		tlsLogger.Info("TLS is enabled", tag.NewStringTag("direction", c.directionLabel),
 			tag.NewStringTag("serverConfig", fmt.Sprintf("%+v", c)))
-		tlsConfig, err := encryption.GetServerTLSConfig(tlsConfig, log.With(c.loggers.Get(LogTLSHandshake),
-			tag.NewStringTag("name", fmt.Sprintf("Server %s-%s", c.name, c.directionLabel))))
-		if err != nil {
-			return opts, err
-		}
 		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	} else {
-		c.loggers.Get(LogTLSHandshake).Warn("TLS is disabled", tag.NewStringTag("direction", c.directionLabel),
+		tlsLogger.Warn("TLS is disabled", tag.NewStringTag("direction", c.directionLabel),
 			tag.NewStringTag("serverConfig", fmt.Sprintf("%+v", c)))
 	}
 

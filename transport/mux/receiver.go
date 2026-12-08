@@ -3,7 +3,6 @@ package mux
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,15 +35,12 @@ type receivingConnProvider struct {
 func NewMuxReceiverProvider(lifetime context.Context, name string, transportFn AddNewMux, connectionCapacity int64, setting config.TCPTLSInfo, metricLabels []string, upstreamLog log.Logger) (MuxProvider, error) {
 	logger := log.With(upstreamLog, tag.NewStringTag("component", "receivingMux"),
 		tag.NewStringTag("listenAddr", setting.ConnectionString), tag.NewStringTag("name", fmt.Sprintf("MuxReceiver-%s", name)))
+	tlsConfig, err := encryption.GetServerTLSConfig(setting.TLSConfig, logger)
+	if err != nil {
+		return nil, err
+	}
 	tlsWrapper := func(conn net.Conn) net.Conn { return conn }
-	if tlsCfg := setting.TLSConfig; tlsCfg.IsEnabled() {
-		tlsConfig, err := encryption.GetServerTLSConfig(tlsCfg, logger)
-		if err != nil {
-			return nil, err
-		}
-		if tlsConfig == nil {
-			return nil, errors.New("tls config was nil even though TLS is enabled")
-		}
+	if tlsConfig != nil {
 		tlsWrapper = func(conn net.Conn) net.Conn { return tls.Server(conn, tlsConfig) }
 	}
 	listener, err := net.Listen("tcp", setting.ConnectionString)

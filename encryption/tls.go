@@ -44,10 +44,15 @@ var netClient HttpGetter = &http.Client{
 	Timeout: time.Second * 10,
 }
 
+// GetServerTLSConfig returns a nil config when server TLS is disabled.
 func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *tls.Config, err error) {
+	hasCertificate := serverConfig.CertificatePath != ""
+	hasKey := serverConfig.KeyPath != ""
+	if hasCertificate != hasKey {
+		return nil, errors.New("server TLS requires both certificatePath and keyPath")
+	}
 	if !serverConfig.IsEnabled() {
-		logger.Info("TLS disabled")
-		return
+		return nil, nil
 	}
 
 	tlsConfig = auth.NewEmptyTLSConfig()
@@ -63,7 +68,7 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 		tlsConfig.ClientAuth = tls.NoClientCert
 	}
 
-	if serverConfig.CertificatePath != "" {
+	if hasCertificate {
 		serverCert, err := tls.LoadX509KeyPair(serverConfig.CertificatePath, serverConfig.KeyPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load cert-key pair (%s, %s): %w",

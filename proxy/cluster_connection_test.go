@@ -307,6 +307,34 @@ func runNamespaceChain(
 	return stamped, handlerSaw
 }
 
+func TestServerStartupRejectsIncompleteTLSKeypairs(t *testing.T) {
+	logger := log.NewNoopLogger()
+	nsTranslations, err := (&config.StringTranslator{}).AsLocalToRemoteBiMap()
+	require.NoError(t, err)
+	server := serverConfiguration{
+		nsTranslations: nsTranslations,
+		loggers:        logging.NewLoggerProvider(logger, config.NewMockConfigProvider(config.S2SProxyConfig{})),
+	}
+	for _, test := range []struct {
+		name string
+		tls  encryption.TLSConfig
+	}{
+		{name: "certificate only", tls: encryption.TLSConfig{CertificatePath: "cert.pem"}},
+		{name: "key only", tls: encryption.TLSConfig{KeyPath: "key.pem"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const expectedError = "server TLS requires both certificatePath and keyPath"
+			_, err := makeServerOptions(server, test.tls)
+			require.ErrorContains(t, err, expectedError, "gRPC server")
+
+			settings := config.TCPTLSInfo{ConnectionString: "127.0.0.1:0", TLSConfig: test.tls}
+			metricLabels := []string{settings.ConnectionString, string(config.ConnTypeMuxServer), t.Name()}
+			_, err = mux.NewMuxReceiverProvider(t.Context(), t.Name(), nil, 1, settings, metricLabels, logger)
+			require.ErrorContains(t, err, expectedError, "TCP mux receiver")
+		})
+	}
+}
+
 func TestTCPClusterConnection(t *testing.T) {
 	loggerProvider := logging.NewLoggerProvider(log.NewTestLogger(), config.NewMockConfigProvider(config.S2SProxyConfig{}))
 	plcc := newPairedLocalClusterConnection(t, false, loggerProvider)
