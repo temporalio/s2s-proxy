@@ -33,109 +33,68 @@ func TestTLSTestSuite(t *testing.T) {
 	suite.Run(t, new(tlsTestSuite))
 }
 
-func (s *tlsTestSuite) SetupTest() {
-}
-
-func (s *tlsTestSuite) AfterTest(suiteName, testName string) {
-}
-
-func (s *tlsTestSuite) Test_ClientTLSConfig() {
-	tests := []struct {
-		name      string
-		tlsConfig TLSConfig
-		isEnabled bool
+func TestTLSConfigIsEnabled(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		settings    TLSConfig
+		wantEnabled bool
 	}{
-		{
-			name: "client-auth-and-server-auth-enabled",
-			tlsConfig: TLSConfig{
-				CertificatePath: "path",
-				KeyPath:         "path",
-				CAServerName:    "server",
-				RemoteCAPath:    "path",
-			},
-			isEnabled: true,
-		},
-		{
-			name: "client-auth-enabled",
-			tlsConfig: TLSConfig{
-				CertificatePath: "path",
-				KeyPath:         "path",
-			},
-			isEnabled: true,
-		},
-		{
-			name: "server-auth-enabled",
-			tlsConfig: TLSConfig{
-				CAServerName: "server",
-				RemoteCAPath: "path",
-			},
-			isEnabled: true,
-		},
-		{
-			name: "server-auth-enabled-system-roots",
-			tlsConfig: TLSConfig{
-				CAServerName: "server",
-			},
-			isEnabled: true,
-		},
-		{
-			name:      "auth-disabled",
-			tlsConfig: TLSConfig{},
-			isEnabled: false,
-		},
-		{
-			name: "partialauth-server-auth-only",
-			tlsConfig: TLSConfig{
-				CertificatePath: "path",
-				CAServerName:    "server",
-			},
-			isEnabled: true,
-		},
-		{
-			name: "partialauth-cert-only-disabled",
-			tlsConfig: TLSConfig{
-				CertificatePath: "path",
-			},
-			isEnabled: false,
-		},
-	}
-
-	for _, ts := range tests {
-		s.Run(
-			ts.name,
-			func() {
-				s.Equal(ts.isEnabled, ts.tlsConfig.IsEnabled())
-			},
-		)
+		{name: "empty"},
+		{name: "certificate only", settings: TLSConfig{CertificatePath: "cert.pem"}},
+		{name: "key only", settings: TLSConfig{KeyPath: "key.pem"}},
+		{name: "CA path only", settings: TLSConfig{RemoteCAPath: "root.pem"}},
+		{name: "skip verification only", settings: TLSConfig{SkipCAVerification: true}},
+		{name: "keypair", settings: TLSConfig{CertificatePath: "cert.pem", KeyPath: "key.pem"}, wantEnabled: true},
+		{name: "server name only", settings: TLSConfig{CAServerName: "server.example"}, wantEnabled: true},
+		{name: "server name and CA", settings: TLSConfig{CAServerName: "server.example", RemoteCAPath: "root.pem"}, wantEnabled: true},
+		{name: "server name and partial keypair", settings: TLSConfig{CAServerName: "server.example", CertificatePath: "cert.pem"}, wantEnabled: true},
+		{name: "server name, CA and keypair", settings: TLSConfig{CAServerName: "server.example", RemoteCAPath: "root.pem", CertificatePath: "cert.pem", KeyPath: "key.pem"}, wantEnabled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.wantEnabled, test.settings.IsEnabled())
+		})
 	}
 }
 
-func TestServerTLSWarnsOnCertificateNameMismatch(t *testing.T) {
-	const requestedServerName = "mismatch.example"
+func TestServerTLSCertificateCompatibilityWarning(t *testing.T) {
 	settings := writeTestTLSIdentity(t, "server.example")
-	logger := log.NewMockLogger(gomock.NewController(t))
-	logger.EXPECT().Info(gomock.Any(), gomock.Any()).AnyTimes()
-	logger.EXPECT().Warn("Client does not support our certificate", gomock.Cond(func(fields []tag.Tag) bool {
-		if len(fields) != 1 {
-			return false
-		}
-		field := fields[0]
-		message, _ := field.Value().(string)
-		return field.Key() == "error" && strings.Contains(message, requestedServerName)
-	}))
-	server, err := GetServerTLSConfig(settings, logger)
-	require.NoError(t, err)
+	for _, test := range []struct {
+		name        string
+		serverName  string
+		wantWarning bool
+	}{
+		{name: "matching name", serverName: settings.CAServerName},
+		{name: "mismatched name", serverName: "mismatch.example", wantWarning: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logger := log.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Info(gomock.Any(), gomock.Any()).AnyTimes()
+			if test.wantWarning {
+				logger.EXPECT().Warn("Client does not support our certificate", gomock.Cond(func(fields []tag.Tag) bool {
+					if len(fields) != 1 {
+						return false
+					}
+					field := fields[0]
+					message, _ := field.Value().(string)
+					return field.Key() == "error" && strings.Contains(message, test.serverName)
+				}))
+			}
+			server, err := GetServerTLSConfig(settings, logger)
+			require.NoError(t, err)
 
-	serverConn, clientConn := net.Pipe()
-	t.Cleanup(func() { _ = serverConn.Close() })
-	t.Cleanup(func() { _ = clientConn.Close() })
-	selectedConfig, err := server.GetConfigForClient(&tls.ClientHelloInfo{
-		Conn:              serverConn,
-		ServerName:        requestedServerName,
-		SupportedVersions: []uint16{tls.VersionTLS13},
-	})
-	require.NoError(t, err)
-	require.Nil(t, selectedConfig)
+			serverConn, clientConn := net.Pipe()
+			t.Cleanup(func() { _ = serverConn.Close() })
+			t.Cleanup(func() { _ = clientConn.Close() })
+			selectedConfig, err := server.GetConfigForClient(&tls.ClientHelloInfo{
+				Conn:              serverConn,
+				ServerName:        test.serverName,
+				SupportedVersions: []uint16{tls.VersionTLS13},
+				SignatureSchemes:  []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256},
+			})
+			require.NoError(t, err)
+			require.Nil(t, selectedConfig)
+		})
+	}
 }
 
 func TestUnconfiguredServerTLSReturnsNilConfig(t *testing.T) {
@@ -144,50 +103,114 @@ func TestUnconfiguredServerTLSReturnsNilConfig(t *testing.T) {
 	require.Nil(t, server)
 }
 
-func TestServerOnlyTLSDisablesSessionTickets(t *testing.T) {
-	settings := writeTestTLSIdentity(t, "server.example")
-	settings.SkipCAVerification = true
-	server, err := GetServerTLSConfig(settings, log.NewNoopLogger())
-	require.NoError(t, err)
-	require.Equal(t, tls.NoClientCert, server.ClientAuth)
-	require.True(t, server.SessionTicketsDisabled)
+func TestServerTLSReportsMissingCredentialFiles(t *testing.T) {
+	identity := writeTestTLSIdentity(t, "server.example")
+	missingFile := filepath.Join(t.TempDir(), "missing.pem")
+	missingKey := identity
+	missingKey.KeyPath = missingFile
+	missingCA := identity
+	missingCA.RemoteCAPath = missingFile
+	for _, test := range []struct {
+		name     string
+		settings TLSConfig
+		wantErr  string
+	}{
+		{name: "server key", settings: missingKey, wantErr: "failed to load cert-key pair"},
+		{name: "client CA", settings: missingCA, wantErr: "failed to read CACert"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, err := GetServerTLSConfig(test.settings, log.NewNoopLogger())
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.ErrorContains(t, err, test.wantErr)
+			require.Nil(t, server)
+		})
+	}
 }
 
-func TestServerTLSRequiresFullMutualTLSHandshakes(t *testing.T) {
-	settings := writeTestTLSIdentity(t, "server.example")
-	untrustedSettings := writeTestTLSIdentity(t, "untrusted.example")
-	untrusted, err := tls.LoadX509KeyPair(untrustedSettings.CertificatePath, untrustedSettings.KeyPath)
+func TestServerTLSDisablesSessionResumption(t *testing.T) {
+	identity := writeTestTLSIdentity(t, "server.example")
+
+	for _, test := range []struct {
+		mode       string
+		version    uint16
+		clientAuth tls.ClientAuthType
+	}{
+		{mode: "server-only", version: tls.VersionTLS12, clientAuth: tls.NoClientCert},
+		{mode: "server-only", version: tls.VersionTLS13, clientAuth: tls.NoClientCert},
+		{mode: "mutual", version: tls.VersionTLS12, clientAuth: tls.RequireAndVerifyClientCert},
+		{mode: "mutual", version: tls.VersionTLS13, clientAuth: tls.RequireAndVerifyClientCert},
+	} {
+		t.Run(test.mode+"/"+tls.VersionName(test.version), func(t *testing.T) {
+			serverSettings, clientSettings := identity, identity
+			serverSettings.CAServerName = ""
+			if test.clientAuth == tls.NoClientCert {
+				serverSettings.SkipCAVerification = true
+				serverSettings.RemoteCAPath = ""
+				clientSettings.CertificatePath = ""
+				clientSettings.KeyPath = ""
+			}
+			server, err := GetServerTLSConfig(serverSettings, log.NewNoopLogger())
+			require.NoError(t, err)
+			require.Equal(t, test.clientAuth, server.ClientAuth)
+			client, err := GetClientTLSConfig(clientSettings)
+			require.NoError(t, err)
+			client.MinVersion = test.version
+			client.MaxVersion = test.version
+			cache := tls.NewLRUClientSessionCache(1)
+			client.ClientSessionCache = cache
+
+			initial, err := exchangeTLSData(t, server, client)
+			require.NoError(t, err, "initial exchange")
+			require.Equal(t, test.version, initial.Version)
+			require.NotEmpty(t, initial.VerifiedChains, "client verified the server certificate")
+			_, cached := cache.Get(client.ServerName)
+			require.False(t, cached, "initial exchange issued a session ticket")
+
+			reconnect, err := exchangeTLSData(t, server, client)
+			require.NoError(t, err, "reconnect")
+			require.False(t, reconnect.DidResume, "reconnect resumed a prior session")
+			_, cached = cache.Get(client.ServerName)
+			require.False(t, cached, "reconnect issued a session ticket")
+		})
+	}
+}
+
+func TestMutualTLSRejectsMissingOrUntrustedClientCertificate(t *testing.T) {
+	identity := writeTestTLSIdentity(t, "server.example")
+	server, err := GetServerTLSConfig(identity, log.NewNoopLogger())
 	require.NoError(t, err)
+	untrustedIdentity := writeTestTLSIdentity(t, "untrusted.example")
+	untrusted, err := tls.LoadX509KeyPair(untrustedIdentity.CertificatePath, untrustedIdentity.KeyPath)
+	require.NoError(t, err)
+	identity.CertificatePath = ""
+	identity.KeyPath = ""
+	client, err := GetClientTLSConfig(identity)
+	require.NoError(t, err)
+	client.MinVersion = tls.VersionTLS13
+	client.MaxVersion = tls.VersionTLS13
 
-	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
-		t.Run(tls.VersionName(version), func(t *testing.T) {
-			server, err := GetServerTLSConfig(settings, log.NewNoopLogger())
-			require.NoError(t, err)
-			client, err := GetClientTLSConfig(settings)
-			require.NoError(t, err)
-			client.MinVersion = version
-			client.MaxVersion = version
-			client.ClientSessionCache = tls.NewLRUClientSessionCache(1)
-
-			for range 2 {
-				state, err := exchangeTLSData(t, server, client)
-				require.NoError(t, err)
-				require.False(t, state.DidResume)
-				require.Equal(t, version, state.Version)
-			}
-
-			withoutCertificate := client.Clone()
-			withoutCertificate.Certificates = nil
-			_, err = exchangeTLSData(t, server, withoutCertificate)
+	for _, test := range []struct {
+		name        string
+		certificate *tls.Certificate
+		checkError  func(*testing.T, error)
+	}{
+		{name: "missing", checkError: func(t *testing.T, err error) {
 			require.ErrorContains(t, err, "client didn't provide a certificate")
-
-			withUntrustedCertificate := client.Clone()
-			// Send this certificate even though its issuer is absent from the server's CA list.
-			withUntrustedCertificate.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-				return &untrusted, nil
-			}
-			_, err = exchangeTLSData(t, server, withUntrustedCertificate)
+		}},
+		{name: "untrusted", certificate: &untrusted, checkError: func(t *testing.T, err error) {
 			require.ErrorAs(t, err, new(x509.UnknownAuthorityError))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := client.Clone()
+			if test.certificate != nil {
+				// Force the offer even though the server does not advertise this issuer.
+				client.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return test.certificate, nil
+				}
+			}
+			_, err := exchangeTLSData(t, server, client)
+			test.checkError(t, err)
 		})
 	}
 }
@@ -223,16 +246,17 @@ func writeTestTLSIdentity(t *testing.T, name string) TLSConfig {
 func exchangeTLSData(t *testing.T, serverConfig, clientConfig *tls.Config) (tls.ConnectionState, error) {
 	t.Helper()
 	const timeout = 5 * time.Second
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	deadline := time.Now().Add(timeout)
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 	defer func() { _ = listener.Close() }()
+	require.NoError(t, listener.SetDeadline(deadline))
 	clientConn, err := net.DialTimeout("tcp", listener.Addr().String(), timeout)
 	require.NoError(t, err)
 	defer func() { _ = clientConn.Close() }()
 	serverConn, err := listener.Accept()
 	require.NoError(t, err)
 	defer func() { _ = serverConn.Close() }()
-	deadline := time.Now().Add(timeout)
 	require.NoError(t, clientConn.SetDeadline(deadline))
 	require.NoError(t, serverConn.SetDeadline(deadline))
 

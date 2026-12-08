@@ -307,7 +307,8 @@ func runNamespaceChain(
 	return stamped, handlerSaw
 }
 
-func TestServerStartupRequiresTLSKeypair(t *testing.T) {
+func TestListenersRejectIncompleteServerTLS(t *testing.T) {
+	const expectedError = "server TLS requires both certificatePath and keyPath"
 	logger := log.NewNoopLogger()
 	nsTranslations, err := (&config.StringTranslator{}).AsLocalToRemoteBiMap()
 	require.NoError(t, err)
@@ -321,19 +322,28 @@ func TestServerStartupRequiresTLSKeypair(t *testing.T) {
 	}{
 		{name: "certificate only", tls: encryption.TLSConfig{CertificatePath: "cert.pem"}},
 		{name: "key only", tls: encryption.TLSConfig{KeyPath: "key.pem"}},
-		{name: "server name only", tls: encryption.TLSConfig{CAServerName: "server.example", SkipCAVerification: true}},
+		{name: "server name only", tls: encryption.TLSConfig{CAServerName: "server.example"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			const expectedError = "server TLS requires both certificatePath and keyPath"
-			settings := config.TCPTLSInfo{ConnectionString: "127.0.0.1:0", TLSConfig: test.tls}
-			tcpServer := server
-			tcpServer.clusterDefinition.TcpServer = settings
-			_, _, err := createTCPServer(t.Context(), tcpServer)
-			require.ErrorContains(t, err, expectedError, "gRPC server")
+			t.Run("gRPC", func(t *testing.T) {
+				address := getDynamicPorts(t, 1)[0]
+				tcpServer := server
+				tcpServer.clusterDefinition.TcpServer = config.TCPTLSInfo{ConnectionString: address, TLSConfig: test.tls}
+				_, _, err := createTCPServer(t.Context(), tcpServer)
+				require.ErrorContains(t, err, expectedError)
 
-			metricLabels := []string{settings.ConnectionString, string(config.ConnTypeMuxServer), t.Name()}
-			_, err = mux.NewMuxReceiverProvider(t.Context(), t.Name(), nil, 1, settings, metricLabels, logger)
-			require.ErrorContains(t, err, expectedError, "TCP mux receiver")
+				// The failed startup must release the port while the lifetime is still active.
+				listener, err := net.Listen("tcp", address)
+				require.NoError(t, err, "rebind %s after failed startup", address)
+				require.NoError(t, listener.Close())
+			})
+
+			t.Run("mux", func(t *testing.T) {
+				settings := config.TCPTLSInfo{ConnectionString: "127.0.0.1:0", TLSConfig: test.tls}
+				metricLabels := []string{settings.ConnectionString, string(config.ConnTypeMuxServer), t.Name()}
+				_, err := mux.NewMuxReceiverProvider(t.Context(), t.Name(), nil, 1, settings, metricLabels, logger)
+				require.ErrorContains(t, err, expectedError)
+			})
 		})
 	}
 }
