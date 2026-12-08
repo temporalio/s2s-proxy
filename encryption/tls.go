@@ -51,7 +51,7 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 	}
 
 	tlsConfig = auth.NewEmptyTLSConfig()
-	// Require a full handshake so mTLS clients prove key possession on every connection.
+	// Require a full handshake for every TLS listener, including server-only TLS.
 	tlsConfig.SessionTicketsDisabled = true
 	if !serverConfig.SkipCAVerification {
 		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert

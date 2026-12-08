@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
+	"go.uber.org/mock/gomock"
 )
 
 type (
@@ -109,19 +111,36 @@ func (s *tlsTestSuite) Test_ClientTLSConfig() {
 }
 
 func TestServerTLSCertificateWarning(t *testing.T) {
+	const serverName = "mismatch.example"
 	settings := writeTestTLSIdentity(t, "server.example")
-	logger := &tlsWarningLogger{Logger: log.NewNoopLogger()}
+	logger := log.NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Info("Received TLS handshake", gomock.Any(), gomock.Any())
+	logger.EXPECT().Warn("Client does not support our certificate", gomock.Cond(func(field tag.Tag) bool {
+		message, _ := field.Value().(string)
+		return field.Key() == "error" && strings.Contains(message, serverName)
+	}))
 	server, err := GetServerTLSConfig(settings, logger)
 	require.NoError(t, err)
-	client, err := GetClientTLSConfig(settings)
-	require.NoError(t, err)
-	client.ServerName = "mismatch.example"
 
-	_, err = exchangeTLSData(t, server, client)
-	require.Error(t, err)
-	require.Equal(t, []string{"Client does not support our certificate"}, logger.messages)
-	require.Equal(t, []string{"error"}, logger.fieldNames)
-	require.Contains(t, logger.compatibilityError, client.ServerName)
+	serverConn, clientConn := net.Pipe()
+	t.Cleanup(func() { _ = serverConn.Close() })
+	t.Cleanup(func() { _ = clientConn.Close() })
+	selectedConfig, err := server.GetConfigForClient(&tls.ClientHelloInfo{
+		Conn:              serverConn,
+		ServerName:        serverName,
+		SupportedVersions: []uint16{tls.VersionTLS13},
+	})
+	require.NoError(t, err)
+	require.Nil(t, selectedConfig)
+}
+
+func TestServerOnlyTLSDisablesSessionTickets(t *testing.T) {
+	settings := writeTestTLSIdentity(t, "server.example")
+	settings.SkipCAVerification = true
+	server, err := GetServerTLSConfig(settings, log.NewNoopLogger())
+	require.NoError(t, err)
+	require.Equal(t, tls.NoClientCert, server.ClientAuth)
+	require.True(t, server.SessionTicketsDisabled)
 }
 
 func TestServerTLSRequiresFullMutualTLSHandshakes(t *testing.T) {
@@ -160,23 +179,6 @@ func TestServerTLSRequiresFullMutualTLSHandshakes(t *testing.T) {
 			_, err = exchangeTLSData(t, server, withUntrustedCertificate)
 			require.ErrorAs(t, err, new(x509.UnknownAuthorityError))
 		})
-	}
-}
-
-type tlsWarningLogger struct {
-	log.Logger
-	messages           []string
-	fieldNames         []string
-	compatibilityError string
-}
-
-func (l *tlsWarningLogger) Warn(message string, fields ...tag.Tag) {
-	l.messages = append(l.messages, message)
-	for _, field := range fields {
-		l.fieldNames = append(l.fieldNames, field.Key())
-		if field.Key() == "error" {
-			l.compatibilityError, _ = field.Value().(string)
-		}
 	}
 }
 
