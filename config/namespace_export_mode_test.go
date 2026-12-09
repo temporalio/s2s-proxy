@@ -29,16 +29,15 @@ func TestNamespaceExportModeOverrides(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			local, remote := cfg.NamespaceExportModeOverrides.ReceiverModes()
 			if tt.yaml == "" {
-				require.Empty(t, local)
-				require.Empty(t, remote)
+				require.Empty(t, cfg.NamespaceExportModeOverrides)
 				return
 			}
-			require.NotNil(t, local[name])
-			require.Equal(t, "ACTIVE_ONLY", *local[name])
-			require.Contains(t, remote, name)
-			require.Nil(t, remote[name])
+			pair := cfg.NamespaceExportModeOverrides[name]
+			require.NotNil(t, pair["local"])
+			require.Equal(t, "ACTIVE_ONLY", *pair["local"])
+			require.Contains(t, pair, "remote")
+			require.Nil(t, pair["remote"])
 		})
 	}
 }

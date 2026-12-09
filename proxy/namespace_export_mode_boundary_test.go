@@ -13,6 +13,8 @@ import (
 	"go.temporal.io/server/common/namespace/nsreplication"
 	"go.temporal.io/server/common/persistence"
 	"go.temporal.io/server/common/testing/testhooks"
+
+	"github.com/temporalio/s2s-proxy/config"
 )
 
 type boundaryMetadataStore struct {
@@ -35,31 +37,35 @@ func (s *boundaryMetadataStore) UpdateNamespace(_ context.Context, request *pers
 
 func (s *adminserviceSuite) TestReplicatedNamespaceExportModeBoundaries() {
 	for _, tc := range []struct {
-		name, startMode, modeAtApply, senderMode, expectedMode string
-		eager, detach                                          bool
+		name, modeAtApply, senderMode, rewriteMode, want string
+		eager, detachedSource, lateSnapshot              bool
 	}{
-		{name: "stable receiver control", startMode: "ACTIVE_ONLY", modeAtApply: "ACTIVE_ONLY", expectedMode: "ACTIVE_ONLY"},
-		{name: "queued Start overlap", modeAtApply: "ACTIVE_ONLY", expectedMode: "ACTIVE_ONLY"},
-		{name: "eager Start overlap", modeAtApply: "ACTIVE_ONLY", expectedMode: "ACTIVE_ONLY", eager: true},
-		{name: "detach into enabled receiver", startMode: "ACTIVE_ONLY", modeAtApply: "ACTIVE_ONLY", expectedMode: "ACTIVE_ONLY", detach: true},
-		{name: "detach into receiver with key absent", senderMode: "ACTIVE_ONLY", detach: true},
+		{name: "queued snapshot after local write", modeAtApply: "ACTIVE_ONLY", rewriteMode: "ACTIVE_ONLY", want: "ACTIVE_ONLY"},
+		{name: "eager snapshot after local write", modeAtApply: "ACTIVE_ONLY", rewriteMode: "ACTIVE_ONLY", want: "ACTIVE_ONLY", eager: true},
+		{name: "detach snapshot for enabled receiver", modeAtApply: "ACTIVE_ONLY", rewriteMode: "ACTIVE_ONLY", want: "ACTIVE_ONLY", detachedSource: true},
+		{name: "detach snapshot for receiver with key absent", senderMode: "ACTIVE_ONLY", detachedSource: true},
+		{name: "buffered default snapshot after a newer disable", modeAtApply: "DISABLED", rewriteMode: "ACTIVE_ONLY", want: "DISABLED", lateSnapshot: true},
 	} {
 		s.Run(tc.name, func() {
 			ctx := s.T().Context()
-			id, name := "11111111-1111-1111-1111-111111111111", "boundary-namespace"
+			id, name := exportModeTestID, "boundary-namespace"
 			row := &persistencespb.NamespaceDetail{
-				Info:              &persistencespb.NamespaceInfo{Id: id, Name: name, Data: boundaryMode(tc.startMode)},
+				Info:              &persistencespb.NamespaceInfo{Id: id, Name: name},
 				Config:            &persistencespb.NamespaceConfig{},
-				ReplicationConfig: &persistencespb.NamespaceReplicationConfig{ActiveClusterName: "self-hosted", Clusters: []string{"self-hosted", "cloud"}},
+				ReplicationConfig: &persistencespb.NamespaceReplicationConfig{ActiveClusterName: "source", Clusters: []string{"source", "receiver"}},
 				ConfigVersion:     10,
 			}
 			store := &boundaryMetadataStore{row: row}
-			proxy := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{
-				NamespaceExportModes: map[string]*string{name: boundaryValue(tc.expectedMode)},
-			}}, &ReplicationStreamObserver{})
-			cfg := namespaceReplicationConfig("self-hosted")
-			if tc.detach {
-				cfg = replicationConfig("self-hosted", "self-hosted")
+			policy := testExportPolicy(name, boundaryValue(tc.rewriteMode))
+			wantVersion := int64(15)
+			if tc.lateSnapshot {
+				policy = &namespaceExportPolicy{defaults: config.NamespaceExportModes{"remote": boundaryValue(tc.rewriteMode)}}
+				wantVersion = 16
+			}
+			proxy := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{exportPolicy: policy}}, &ReplicationStreamObserver{})
+			cfg := namespaceReplicationConfig("source")
+			if tc.detachedSource {
+				cfg = replicationConfig("source", "source")
 			}
 			attrs := &replicationspb.NamespaceTaskAttributes{
 				NamespaceOperation: enumsspb.NAMESPACE_OPERATION_UPDATE,
@@ -86,51 +92,21 @@ func (s *adminserviceSuite) TestReplicatedNamespaceExportModeBoundaries() {
 				attrs = resp.Messages.ReplicationTasks[0].GetNamespaceTaskAttributes()
 			}
 
-			// Apply a local config write after the proxy built the response, then let
-			// the actual replication receiver apply the newer response.
-			store.row.Info.Data = boundaryMode(tc.modeAtApply)
-			store.row.ConfigVersion++
-			executor := nsreplication.NewTaskExecutor("cloud", store, nsreplication.NewNoopDataMerger(), nsreplication.NewDefaultAdmitter(), log.NewTestLogger(), testhooks.TestHooks{})
+			s.Equal(tc.rewriteMode, attrs.GetInfo().GetData()[namespaceExportModeKey])
+			row.Info.Data = boundaryMode(tc.modeAtApply)
+			row.ConfigVersion = 11
+			if tc.lateSnapshot {
+				row.ReplicationConfig = &persistencespb.NamespaceReplicationConfig{ActiveClusterName: "receiver", Clusters: []string{"receiver"}}
+				store.row.ConfigVersion = wantVersion
+			}
+			executor := nsreplication.NewTaskExecutor("receiver", store, nsreplication.NewNoopDataMerger(), nsreplication.NewDefaultAdmitter(), log.NewTestLogger(), testhooks.TestHooks{})
 			s.Require().NoError(executor.Execute(ctx, attrs))
-			s.EqualValues(15, store.row.GetConfigVersion())
+			s.Equal(wantVersion, store.row.GetConfigVersion())
 			storedMode, present := store.row.GetInfo().GetData()[namespaceExportModeKey]
-			s.Equal(tc.expectedMode != "", present)
-			s.Equal(tc.expectedMode, storedMode)
+			s.Equal(tc.want != "", present)
+			s.Equal(tc.want, storedMode)
 		})
 	}
-}
-
-func (s *adminserviceSuite) TestLateDefaultExportSnapshotAfterConfirm() {
-	ctx := s.T().Context()
-	id, name := exportModeTestID, "boundary-namespace"
-	active := "ACTIVE_ONLY"
-	proxy := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{
-		DefaultNamespaceExportModes: &[2]*string{&active, nil},
-	}}, &ReplicationStreamObserver{})
-	req := &adminservice.GetNamespaceReplicationMessagesRequest{}
-	attrs := &replicationspb.NamespaceTaskAttributes{
-		NamespaceOperation: enumsspb.NAMESPACE_OPERATION_UPDATE,
-		Id:                 id,
-		Info:               &namespacepb.NamespaceInfo{Id: id, Name: name, State: enumspb.NAMESPACE_STATE_REGISTERED},
-		Config:             &namespacepb.NamespaceConfig{},
-		ReplicationConfig:  namespaceReplicationConfig("self-hosted"),
-		ConfigVersion:      15,
-	}
-	s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(ctx, req).Return(namespaceMessages(attrs), nil)
-	resp, err := proxy.GetNamespaceReplicationMessages(ctx, req)
-	s.Require().NoError(err)
-	task := resp.GetMessages().GetReplicationTasks()[0].GetNamespaceTaskAttributes()
-	s.Require().Equal(active, task.GetInfo().GetData()[namespaceExportModeKey])
-
-	store := &boundaryMetadataStore{row: &persistencespb.NamespaceDetail{
-		Info:              &persistencespb.NamespaceInfo{Id: id, Name: name, Data: boundaryMode("DISABLED")},
-		Config:            &persistencespb.NamespaceConfig{},
-		ReplicationConfig: &persistencespb.NamespaceReplicationConfig{ActiveClusterName: "cloud", Clusters: []string{"cloud"}},
-		ConfigVersion:     16,
-	}}
-	executor := nsreplication.NewTaskExecutor("cloud", store, nsreplication.NewNoopDataMerger(), nsreplication.NewDefaultAdmitter(), log.NewTestLogger(), testhooks.TestHooks{})
-	s.Require().NoError(executor.Execute(ctx, task))
-	s.Equal("DISABLED", store.row.GetInfo().GetData()[namespaceExportModeKey])
 }
 
 func boundaryMode(mode string) map[string]string {

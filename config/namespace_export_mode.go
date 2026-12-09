@@ -39,15 +39,3 @@ func (o NamespaceExportModeOverrides) validate() error {
 	}
 	return nil
 }
-
-// ReceiverModes returns the namespace export modes for the local and remote receivers.
-func (o NamespaceExportModeOverrides) ReceiverModes() (local, remote map[string]*string) {
-	if len(o) == 0 {
-		return nil, nil
-	}
-	local, remote = make(map[string]*string, len(o)), make(map[string]*string, len(o))
-	for name, modes := range o {
-		local[name], remote[name] = modes["local"], modes["remote"]
-	}
-	return local, remote
-}

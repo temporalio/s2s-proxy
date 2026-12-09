@@ -229,12 +229,7 @@ func newClusterConnection(
 		}
 	}
 
-	localExportModes, remoteExportModes := connConfig.NamespaceExportModeOverrides.ReceiverModes()
-	var localDefault, remoteDefault *[2]*string
-	if modes := connConfig.DefaultNamespaceExportModes; modes != nil {
-		localDefault = &[2]*string{modes["local"], modes["remote"]}
-		remoteDefault = &[2]*string{modes["remote"], modes["local"]}
-	}
+	localExport, remoteExport := namespaceExportPolicies(connConfig, nsTranslations.Inverse())
 	inboundCfg := serverConfiguration{
 		name:              sanitizedConnectionName,
 		clusterDefinition: connConfig.Remote,
@@ -250,9 +245,7 @@ func newClusterConnection(
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
 			ReplicationEndpoint:             connConfig.ReplicationEndpoint,
 			CustomSearchAttributeAliases:    connConfig.CustomSearchAttributeAliases,
-			DefaultNamespaceExportModes:     remoteDefault,
-			NamespaceExportModes:            remoteExportModes,
-			ReverseNamespaceExportModes:     localExportModes,
+			exportPolicy:                    remoteExport,
 		},
 		// TODO: There is no test checking that ACLPolicy isn't accidentally dropped
 		aclPolicy:         connConfig.ACLPolicy,
@@ -280,10 +273,7 @@ func newClusterConnection(
 		overrides: AdminServiceOverrides{
 			FVI:                             connConfig.FVITranslation.Remote,
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
-			DefaultNamespaceExportModes:     localDefault,
-			NamespaceExportModes:            localExportModes,
-			ReverseNamespaceExportModes:     remoteExportModes,
-			ExportModeRemoteToLocal:         nsTranslations.Inverse(),
+			exportPolicy:                    localExport,
 		},
 		shardCountConfig:  connConfig.ShardCountConfig,
 		loggers:           cc.loggers,

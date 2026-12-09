@@ -9,6 +9,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/temporalio/s2s-proxy/collect"
+	"github.com/temporalio/s2s-proxy/config"
 )
 
 const (
@@ -16,58 +19,73 @@ const (
 	namespaceExportModeHeader = "temporal-namespace-export-modes-bin"
 )
 
-type namespaceExportModeRewrite struct {
-	info       *namespacepb.NamespaceInfo
-	mode       *string
-	senderMode *string
+// exportModePair is ordered by receiver, then sender, as used in policy readback.
+type exportModePair [2]*string
+
+type namespaceExportPolicy struct {
+	defaults      config.NamespaceExportModes
+	byLocalName   config.NamespaceExportModeOverrides
+	remoteToLocal collect.StaticBiMap[string, string]
 }
 
-func (s *adminServiceProxyServer) planNamespaceExportMode(id string, info *namespacepb.NamespaceInfo) (namespaceExportModeRewrite, error) {
-	if info.GetName() == "" || (len(s.overrides.NamespaceExportModes) == 0 && s.overrides.DefaultNamespaceExportModes == nil) {
-		return namespaceExportModeRewrite{}, nil
+func namespaceExportPolicies(cfg config.ClusterConnConfig, remoteToLocal collect.StaticBiMap[string, string]) (local, remote *namespaceExportPolicy) {
+	if cfg.DefaultNamespaceExportModes == nil && len(cfg.NamespaceExportModeOverrides) == 0 {
+		return nil, nil
 	}
-	name := info.GetName()
-	// The response is still in the serving cluster's naming before the response interceptor.
-	if s.overrides.ExportModeRemoteToLocal != nil {
-		if local, mapped := s.overrides.ExportModeRemoteToLocal.GetExists(name); mapped {
+	policy := namespaceExportPolicy{defaults: cfg.DefaultNamespaceExportModes, byLocalName: cfg.NamespaceExportModeOverrides}
+	localPolicy := policy
+	localPolicy.remoteToLocal = remoteToLocal
+	return &localPolicy, &policy
+}
+
+func (p *namespaceExportPolicy) resolve(name string) *exportModePair {
+	if p == nil || name == "" {
+		return nil
+	}
+	receiver, sender := "remote", "local"
+	// The local receiver sees the remote name before translation.
+	if p.remoteToLocal != nil {
+		receiver, sender = sender, receiver
+		if local, mapped := p.remoteToLocal.GetExists(name); mapped {
 			name = local
 		}
 	}
-	mode, configured := s.overrides.NamespaceExportModes[name]
-	sender := s.overrides.ReverseNamespaceExportModes[name]
-	if defaults := s.overrides.DefaultNamespaceExportModes; !configured && defaults != nil {
-		mode, sender, configured = defaults[0], defaults[1], true
+	modes := p.byLocalName[name]
+	if modes == nil {
+		modes = p.defaults
 	}
-	if !configured {
-		return namespaceExportModeRewrite{}, nil
-	}
-	if info.GetId() != "" && info.GetId() != id {
-		return namespaceExportModeRewrite{}, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode override on %q", name)
-	}
-	return namespaceExportModeRewrite{info: info, mode: mode, senderMode: sender}, nil
-}
-
-func (r namespaceExportModeRewrite) apply() {
-	if r.info == nil {
-		return
-	}
-	if r.mode == nil {
-		delete(r.info.Data, namespaceExportModeKey)
-		return
-	}
-	if r.info.Data == nil {
-		r.info.Data = make(map[string]string, 1)
-	}
-	r.info.Data[namespaceExportModeKey] = *r.mode
-}
-
-func (r namespaceExportModeRewrite) report(ctx context.Context) error {
-	if r.info == nil || len(metadata.ValueFromIncomingContext(ctx, namespaceExportModeHeader)) == 0 {
+	if modes == nil {
 		return nil
 	}
-	modes, err := json.Marshal([2]*string{r.mode, r.senderMode})
-	if err != nil {
-		return err
+	return &exportModePair{modes[receiver], modes[sender]}
+}
+
+func (s *adminServiceProxyServer) planNamespaceExportMode(id string, info *namespacepb.NamespaceInfo) (*exportModePair, error) {
+	modes := s.overrides.exportPolicy.resolve(info.GetName())
+	if modes != nil && info.GetId() != "" && info.GetId() != id {
+		return nil, status.Errorf(codes.Unavailable, "invalid namespace metadata for export mode override on %q", info.GetName())
 	}
-	return grpc.SetHeader(ctx, metadata.Pairs(namespaceExportModeHeader, string(modes)))
+	return modes, nil
+}
+
+func (m *exportModePair) apply(info *namespacepb.NamespaceInfo) {
+	if m == nil {
+		return
+	}
+	if receiver := m[0]; receiver == nil {
+		delete(info.Data, namespaceExportModeKey)
+	} else {
+		if info.Data == nil {
+			info.Data = make(map[string]string, 1)
+		}
+		info.Data[namespaceExportModeKey] = *receiver
+	}
+}
+
+func (m *exportModePair) report(ctx context.Context) error {
+	if m == nil || len(metadata.ValueFromIncomingContext(ctx, namespaceExportModeHeader)) == 0 {
+		return nil
+	}
+	payload, _ := json.Marshal(m) // A pair of strings or nulls is always encodable.
+	return grpc.SetHeader(ctx, metadata.Pairs(namespaceExportModeHeader, string(payload)))
 }

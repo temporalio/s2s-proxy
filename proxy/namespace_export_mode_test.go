@@ -26,29 +26,26 @@ import (
 const exportModeTestID = "11111111-1111-1111-1111-111111111111"
 
 func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
-	const id = "11111111-1111-1111-1111-111111111111"
+	const id = exportModeTestID
 	const otherID = "22222222-2222-2222-2222-222222222222"
 	const name = "orders.account"
 	active, empty := "ACTIVE_ONLY", ""
-	local, remote := (config.NamespaceExportModeOverrides{
-		name: {"local": &active, "remote": nil},
-	}).ReceiverModes()
 
 	for _, tt := range []struct {
 		name      string
-		modes     map[string]*string
+		mode      *string
 		operation enumsspb.NamespaceOperation
 		data      map[string]string
 		want      map[string]string
 	}{
-		{name: "local create without metadata", modes: local, operation: enumsspb.NAMESPACE_OPERATION_CREATE,
+		{name: "local create without metadata", mode: &active, operation: enumsspb.NAMESPACE_OPERATION_CREATE,
 			want: map[string]string{namespaceExportModeKey: active}},
-		{name: "local update overrides conflicting value", modes: local, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
+		{name: "local update overrides conflicting value", mode: &active, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
 			data: map[string]string{namespaceExportModeKey: "DISABLED", "other": "setting"},
 			want: map[string]string{namespaceExportModeKey: active, "other": "setting"}},
-		{name: "remote preserves absence", modes: remote, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
+		{name: "remote preserves absence", mode: nil, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
 			data: map[string]string{namespaceExportModeKey: active, "other": "setting"}, want: map[string]string{"other": "setting"}},
-		{name: "remote preserves empty value", modes: map[string]*string{name: &empty}, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
+		{name: "remote preserves empty value", mode: &empty, operation: enumsspb.NAMESPACE_OPERATION_UPDATE,
 			want: map[string]string{namespaceExportModeKey: ""}},
 	} {
 		s.Run(tt.name, func() {
@@ -65,7 +62,7 @@ func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
 			want := proto.CloneOf(resp)
 			want.Messages.ReplicationTasks[0].GetNamespaceTaskAttributes().Info.Data = tt.want
 			want.Messages.ReplicationTasks[2].GetNamespaceTaskAttributes().Info.Data = tt.want
-			server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceExportModes: tt.modes}},
+			server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{exportPolicy: testExportPolicy(name, tt.mode)}},
 				NewReplicationStreamObserver(log.NewTestLogger()))
 			req := &adminservice.GetNamespaceReplicationMessagesRequest{}
 			s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(ctx, req).Return(resp, nil)
@@ -86,7 +83,7 @@ func (s *adminserviceSuite) TestNamespaceReplicationExportMode() {
 			},
 		}
 		original := proto.CloneOf(resp)
-		server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceExportModes: local}},
+		server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{exportPolicy: testExportPolicy(name, &active)}},
 			NewReplicationStreamObserver(log.NewTestLogger()))
 		req := &adminservice.GetNamespaceReplicationMessagesRequest{}
 		s.adminClientMock.EXPECT().GetNamespaceReplicationMessages(ctx, req).Return(resp, nil)
@@ -108,12 +105,18 @@ func (s *adminserviceSuite) TestEagerNamespaceExportMode() {
 	}
 	want := proto.CloneOf(resp)
 	delete(want.Info.Data, namespaceExportModeKey)
-	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{NamespaceExportModes: map[string]*string{name: nil}}},
+	server := s.newAdminServiceProxyServer(adminProxyServerInput{overrides: AdminServiceOverrides{exportPolicy: testExportPolicy(name, nil)}},
 		NewReplicationStreamObserver(log.NewTestLogger()))
 	s.adminClientMock.EXPECT().GetNamespace(ctx, req).Return(resp, nil)
 	got, err := server.GetNamespace(ctx, req)
 	s.Require().NoError(err)
 	s.True(proto.Equal(want, got))
+}
+
+func testExportPolicy(name string, mode *string) *namespaceExportPolicy {
+	return &namespaceExportPolicy{
+		byLocalName: config.NamespaceExportModeOverrides{name: {"remote": mode}},
+	}
 }
 
 func exportModeTask(id string, info *namespacepb.NamespaceInfo) *replicationpb.ReplicationTask {

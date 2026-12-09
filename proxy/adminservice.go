@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -14,7 +15,6 @@ import (
 	"go.temporal.io/server/common/log/tag"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/temporalio/s2s-proxy/collect"
 	"github.com/temporalio/s2s-proxy/common"
 	"github.com/temporalio/s2s-proxy/config"
 	"github.com/temporalio/s2s-proxy/logging"
@@ -60,11 +60,7 @@ type (
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
 		// (internal field name -> customer-provided name). Inbound only.
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
-		// DefaultNamespaceExportModes is ordered by receiver, then sender.
-		DefaultNamespaceExportModes *[2]*string
-		NamespaceExportModes        map[string]*string
-		ReverseNamespaceExportModes map[string]*string
-		ExportModeRemoteToLocal     collect.StaticBiMap[string, string]
+		exportPolicy                 *namespaceExportPolicy
 	}
 )
 
@@ -233,10 +229,7 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	if err != nil {
 		return nil, err
 	}
-	namespaceID := in0.GetId()
-	if namespaceID == "" {
-		namespaceID = resp.GetInfo().GetId()
-	}
+	namespaceID := cmp.Or(in0.GetId(), resp.GetInfo().GetId())
 	exportMode, err := s.planNamespaceExportMode(namespaceID, resp.GetInfo())
 	if err != nil {
 		return nil, err
@@ -246,7 +239,7 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 		return nil, err
 	}
 	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
-	exportMode.apply()
+	exportMode.apply(resp.GetInfo())
 	if err := exportMode.report(ctx); err != nil {
 		return nil, err
 	}
@@ -264,7 +257,7 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 		type plannedTask struct {
 			attrs      *replicationspb.NamespaceTaskAttributes
 			plan       failoverVersionPlan
-			exportMode namespaceExportModeRewrite
+			exportMode *exportModePair
 		}
 		var planned []plannedTask
 		for _, task := range resp.GetMessages().GetReplicationTasks() {
@@ -284,7 +277,7 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 		}
 		for _, p := range planned {
 			p.plan.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
-			p.exportMode.apply()
+			p.exportMode.apply(p.attrs.GetInfo())
 		}
 		if !s.overrides.CustomSearchAttributeAliases.IsEnabled() {
 			return resp, nil
