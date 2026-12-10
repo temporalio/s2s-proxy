@@ -81,7 +81,7 @@ func TestClientKeepalivePingsServer(t *testing.T) {
 			Timeout:             5 * time.Second,
 			PermitWithoutStream: true,
 		}},
-	}, "inbound", auth.EmptyCredentialProvider{})
+	}, "inbound", auth.EmptyCredentialProvider{}, log.NewTestLogger())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	conn.(describableClientConn).Connect()

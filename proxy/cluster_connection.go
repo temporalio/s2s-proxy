@@ -170,11 +170,11 @@ func newClusterConnection(
 		loggers:  logProvider.With(tag.NewStringTag("clusterConn", sanitizedConnectionName)),
 	}
 	var err error
-	cc.inboundClient.conn, err = createClient(lifetime, sanitizedConnectionName, connConfig.Local, "inbound", credentialProvider)
+	cc.inboundClient.conn, err = createClient(lifetime, sanitizedConnectionName, connConfig.Local, "inbound", credentialProvider, cc.loggers.Get("tcpClient"))
 	if err != nil {
 		return nil, err
 	}
-	cc.outboundClient.conn, err = createClient(lifetime, sanitizedConnectionName, connConfig.Remote, "outbound", auth.EmptyCredentialProvider{})
+	cc.outboundClient.conn, err = createClient(lifetime, sanitizedConnectionName, connConfig.Remote, "outbound", auth.EmptyCredentialProvider{}, cc.loggers.Get("tcpClient"))
 	if err != nil {
 		return nil, err
 	}
@@ -454,6 +454,7 @@ func createClient(
 	transportCfg config.ClusterDefinition,
 	directionLabel string,
 	credentialProvider auth.CredentialProvider,
+	logger log.Logger,
 ) (closableClientConn, error) {
 	var clientOptions grpcutil.ClientOptions
 	switch identity := transportCfg.CredentialIdentity(); identity {
@@ -486,7 +487,7 @@ func createClient(
 
 	switch transportCfg.ConnectionType {
 	case config.ConnTypeTCP:
-		return buildTLSTCPClient(lifetime, transportCfg.TcpClient.ConnectionString, transportCfg.TcpClient.TLSConfig, directionLabel, clientOptions)
+		return buildTLSTCPClient(lifetime, transportCfg.TcpClient.ConnectionString, transportCfg.TcpClient.TLSConfig, directionLabel, clientOptions, logger)
 	case config.ConnTypeMuxClient, config.ConnTypeMuxServer:
 		return grpcutil.NewMultiClientConn(lifetime, fmt.Sprintf("client-conn-%s", connectionName),
 			// TLS is handled by the mux connection, so tlsConfig will always be nil
@@ -549,11 +550,12 @@ func buildTLSTCPClient(
 	tlsCfg encryption.TLSConfig,
 	metricLabel string,
 	clientOptions grpcutil.ClientOptions,
+	logger log.Logger,
 ) (closableClientConn, error) {
 	var parsedTLSCfg *tls.Config
 	if tlsCfg.IsEnabled() {
 		var err error
-		parsedTLSCfg, err = encryption.GetClientTLSConfig(tlsCfg)
+		parsedTLSCfg, err = encryption.GetClientTLSConfigWithLogger(tlsCfg, logger)
 		if err != nil {
 			return nil, fmt.Errorf("config error when creating tls config: %w", err)
 		}

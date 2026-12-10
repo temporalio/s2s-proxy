@@ -44,6 +44,14 @@ var (
 
 	GRPCExtensionClientMetrics = GetStandardGRPCClientInterceptor("extension")
 
+	// /encryption/tls.go
+
+	TLSCertificateExpiration = DefaultGaugeVec(
+		"tls_certificate_expiration_timestamp_seconds",
+		"Unix expiry timestamp of a local TLS leaf loaded by this proxy process",
+		"tls_role", "certificate_path", "sha256",
+	)
+
 	// /transport/mux
 
 	// Every yamux session has these available, so let's use them in the prometheus tags so we can clearly see each connection
@@ -147,6 +155,7 @@ func init() {
 	prometheus.MustRegister(GRPCInboundClientMetrics)
 	prometheus.MustRegister(GRPCIntraProxyClientMetrics)
 	prometheus.MustRegister(GRPCExtensionClientMetrics)
+	prometheus.MustRegister(TLSCertificateExpiration)
 
 	// Mux Session
 	prometheus.MustRegister(MuxSessionOpen)

@@ -1,11 +1,13 @@
 package encryption
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -14,6 +16,8 @@ import (
 	"go.temporal.io/server/common/auth"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
+
+	"github.com/temporalio/s2s-proxy/metrics"
 )
 
 type (
@@ -68,6 +72,7 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 				serverConfig.CertificatePath, serverConfig.KeyPath, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{serverCert}
+		observeTLSLeaf(logger, "server", serverConfig.CertificatePath, serverCert)
 	}
 
 	tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -111,7 +116,12 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 	return
 }
 
-func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err error) {
+func GetClientTLSConfig(clientConfig TLSConfig) (*tls.Config, error) {
+	return GetClientTLSConfigWithLogger(clientConfig, nil)
+}
+
+// GetClientTLSConfigWithLogger builds the client TLS config and logs certificate metric failures.
+func GetClientTLSConfigWithLogger(clientConfig TLSConfig, logger log.Logger) (tlsConfig *tls.Config, err error) {
 	if !clientConfig.IsEnabled() {
 		return
 	}
@@ -141,9 +151,31 @@ func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err erro
 			return nil, fmt.Errorf("failed to load cert-key pair from path %s: %w", clientConfig.CertificatePath, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{myCert}
+		observeTLSLeaf(logger, "client", clientConfig.CertificatePath, myCert)
 	}
 
 	return
+}
+
+func observeTLSLeaf(logger log.Logger, role, path string, cert tls.Certificate) {
+	leaf := cert.Leaf
+	if leaf == nil {
+		var err error
+		leaf, err = x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			const message = "Unable to record TLS certificate expiration"
+			if logger == nil {
+				slog.Warn(message, "tlsRole", role, "certificatePath", path, "error", err)
+			} else {
+				logger.Warn(message, tag.NewStringTag("tlsRole", role), tag.NewStringTag("certificatePath", path), tag.Error(err))
+			}
+			return
+		}
+	}
+	// Keep one sample per leaf because other TLS configs can retain older leaves after a file rotation.
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(leaf.Raw))
+	metrics.TLSCertificateExpiration.WithLabelValues(role, path, fingerprint).
+		Set(float64(leaf.NotAfter.Unix()))
 }
 
 func fetchCACert(pathOrUrl string) (*x509.CertPool, error) {
