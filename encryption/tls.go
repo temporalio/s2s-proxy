@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -71,7 +72,7 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 				serverConfig.CertificatePath, serverConfig.KeyPath, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{serverCert}
-		observeTLSLeaf("server", serverConfig.CertificatePath, serverCert)
+		observeTLSLeaf(logger, "server", serverConfig.CertificatePath, serverCert)
 	}
 
 	tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -115,7 +116,12 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 	return
 }
 
-func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err error) {
+func GetClientTLSConfig(clientConfig TLSConfig) (*tls.Config, error) {
+	return GetClientTLSConfigWithLogger(clientConfig, nil)
+}
+
+// GetClientTLSConfigWithLogger builds the client TLS config and logs certificate metric failures.
+func GetClientTLSConfigWithLogger(clientConfig TLSConfig, logger log.Logger) (tlsConfig *tls.Config, err error) {
 	if !clientConfig.IsEnabled() {
 		return
 	}
@@ -145,18 +151,24 @@ func GetClientTLSConfig(clientConfig TLSConfig) (tlsConfig *tls.Config, err erro
 			return nil, fmt.Errorf("failed to load cert-key pair from path %s: %w", clientConfig.CertificatePath, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{myCert}
-		observeTLSLeaf("client", clientConfig.CertificatePath, myCert)
+		observeTLSLeaf(logger, "client", clientConfig.CertificatePath, myCert)
 	}
 
 	return
 }
 
-func observeTLSLeaf(role, path string, cert tls.Certificate) {
+func observeTLSLeaf(logger log.Logger, role, path string, cert tls.Certificate) {
 	leaf := cert.Leaf
 	if leaf == nil {
 		var err error
 		leaf, err = x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
+			const message = "Unable to record TLS certificate expiration"
+			if logger == nil {
+				slog.Warn(message, "tlsRole", role, "certificatePath", path, "error", err)
+			} else {
+				logger.Warn(message, tag.NewStringTag("tlsRole", role), tag.NewStringTag("certificatePath", path), tag.Error(err))
+			}
 			return
 		}
 	}

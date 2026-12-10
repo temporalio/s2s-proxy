@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -16,6 +17,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/log/tag"
+	"go.uber.org/mock/gomock"
 
 	"github.com/temporalio/s2s-proxy/metrics"
 )
@@ -63,4 +66,14 @@ func TestTLSExpirationTracksLoadedServerAndClientLeaves(t *testing.T) {
 	require.Equal(t, float64(renewedExpiry.Unix()), testutil.ToFloat64(newClientGauge))
 	require.Equal(t, float64(originalExpiry.Unix()), testutil.ToFloat64(oldClientGauge))
 	require.Equal(t, float64(originalExpiry.Unix()), testutil.ToFloat64(serverGauge))
+}
+
+func TestObserveTLSLeafWarnsOnParseFailure(t *testing.T) {
+	logger := log.NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Warn("Unable to record TLS certificate expiration",
+		tag.NewStringTag("tlsRole", "client"),
+		tag.NewStringTag("certificatePath", "invalid.crt"),
+		gomock.Any())
+
+	observeTLSLeaf(logger, "client", "invalid.crt", tls.Certificate{Certificate: [][]byte{[]byte("invalid DER")}})
 }
