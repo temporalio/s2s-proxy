@@ -163,13 +163,16 @@ func newClusterConnection(
 	logProvider logging.LoggerProvider,
 	credentialProvider auth.CredentialProvider,
 ) (*ClusterConnection, error) {
+	localFields, remoteFields, err := connConfig.NamespaceFieldsToPreserve()
+	if err != nil {
+		return nil, err
+	}
 	// The name is used in metrics and in the protocol for identifying the multi-client-conn. Sanitize it or else grpc.Dial will be very unhappy.
 	sanitizedConnectionName := sanitizeConnectionName(connConfig.Name)
 	cc := &ClusterConnection{
 		lifetime: lifetime,
 		loggers:  logProvider.With(tag.NewStringTag("clusterConn", sanitizedConnectionName)),
 	}
-	var err error
 	cc.inboundClient.conn, err = createClient(lifetime, sanitizedConnectionName, connConfig.Local, "inbound", credentialProvider)
 	if err != nil {
 		return nil, err
@@ -244,6 +247,7 @@ func newClusterConnection(
 			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
 			ReplicationEndpoint:             connConfig.ReplicationEndpoint,
 			CustomSearchAttributeAliases:    connConfig.CustomSearchAttributeAliases,
+			namespaceFieldPreserver:         newNamespaceFieldPreserver(remoteFields, cc.outboundClient.conn),
 		},
 		// TODO: There is no test checking that ACLPolicy isn't accidentally dropped
 		aclPolicy:         connConfig.ACLPolicy,
@@ -268,12 +272,16 @@ func newClusterConnection(
 		callerNamesLocalNamespaces: true,
 		nsTranslations:             nsTranslations,
 		saTranslations:             saTranslations,
-		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled},
-		shardCountConfig:           connConfig.ShardCountConfig,
-		loggers:                    cc.loggers,
-		shardManager:               cc.shardManager,
-		lcmParameters:              getLCMParameters(connConfig.ShardCountConfig, false),
-		routingParameters:          getRoutingParameters(connConfig.ShardCountConfig, false, "outbound"),
+		overrides: AdminServiceOverrides{
+			FVI:                             connConfig.FVITranslation.Remote,
+			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
+			namespaceFieldPreserver:         newNamespaceFieldPreserver(localFields, cc.inboundClient.conn),
+		},
+		shardCountConfig:  connConfig.ShardCountConfig,
+		loggers:           cc.loggers,
+		shardManager:      cc.shardManager,
+		lcmParameters:     getLCMParameters(connConfig.ShardCountConfig, false),
+		routingParameters: getRoutingParameters(connConfig.ShardCountConfig, false, "outbound"),
 	}
 	cc.outboundServer, cc.outboundObserver, err = createServer(lifetime, outboundCfg)
 	if err != nil {

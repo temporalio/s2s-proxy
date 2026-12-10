@@ -18,6 +18,7 @@ type (
 		Remote                          ClusterDefinition               `yaml:"remote"`
 		ReplicationEndpoint             string                          `yaml:"replicationEndpoint"`
 		NamespaceFailoverVersionRewrite NamespaceFailoverVersionRewrite `yaml:"namespaceFailoverVersionRewrite"`
+		PreserveNamespaceFields         NamespaceFieldPreservation      `yaml:"preserveNamespaceFields"`
 		FVITranslation                  IntMapping                      `yaml:"failoverVersionIncrementTranslation"`
 		ACLPolicy                       *ACLPolicy                      `yaml:"aclPolicy"`
 		NamespaceTranslation            StringTranslator                `yaml:"namespaceTranslation"`
@@ -123,12 +124,16 @@ func (c ClusterDefinition) CredentialIdentity() CredentialIdentity {
 	return c.Credentials.Identity
 }
 
-// Validate reports problems in the encryption, credentials and keepalive
-// blocks. Other checks remain inline in NewProxy.
+// Validate checks connection encryption, credentials, keepalive, and namespace
+// policies. Other checks remain inline in NewProxy.
 func (c *ClusterConnConfig) Validate() error {
 	return validation.Validate(
 		"",
 		validation.Nested("encryption", &c.EncryptionConfig),
+		validation.Field("preserveNamespaceFields", c, func(c *ClusterConnConfig) error {
+			_, _, err := c.NamespaceFieldsToPreserve()
+			return err
+		}),
 		validation.Nested("local.keepalive", c.Local.Keepalive),
 		validation.Nested("remote.keepalive", c.Remote.Keepalive),
 		validation.Field("local.credentials.identity", c.Local, func(local ClusterDefinition) error {

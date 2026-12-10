@@ -5,14 +5,18 @@ import (
 	"fmt"
 	"sync"
 
+	namespacepb "go.temporal.io/api/namespace/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/server/api/adminservice/v1"
+	enumsspb "go.temporal.io/server/api/enums/v1"
 	replicationspb "go.temporal.io/server/api/replication/v1"
 	"go.temporal.io/server/client/history"
 	"go.temporal.io/server/common/headers"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/temporalio/s2s-proxy/common"
 	"github.com/temporalio/s2s-proxy/config"
@@ -59,6 +63,7 @@ type (
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
 		// (internal field name -> customer-provided name). Inbound only.
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
+		namespaceFieldPreserver      *namespaceFieldPreserver
 	}
 )
 
@@ -227,11 +232,37 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	if err != nil {
 		return nil, err
 	}
-	plan, err := s.planNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), resp.GetFailoverVersion(), resp.GetFailoverHistory())
+	preserver := s.overrides.namespaceFieldPreserver
+	if preserver != nil && resp == nil {
+		return nil, status.Error(codes.Unavailable, "missing namespace snapshot in sender response")
+	}
+	reportedID := resp.GetInfo().GetId()
+	preserve := preserver != nil && resp.GetIsGlobalNamespace()
+	if preserve {
+		if err := validateNamespaceFieldSnapshot(reportedID, resp.GetInfo()); err != nil {
+			return nil, err
+		}
+		if in0.GetId() != "" && !sameNamespaceUUID(in0.GetId(), reportedID) {
+			return nil, status.Errorf(codes.Unavailable, "sender namespace UUID %q does not match requested UUID %q", reportedID, in0.GetId())
+		}
+	}
+	failover, err := s.planNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), resp.GetFailoverVersion(), resp.GetFailoverHistory())
 	if err != nil {
 		return nil, err
 	}
-	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
+	var receiver *namespacepb.NamespaceInfo
+	if preserve {
+		readCtx, cancel := context.WithTimeout(ctx, namespacePreservationReadTimeout)
+		defer cancel()
+		receiver, err = preserver.readReceiver(readCtx, reportedID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	failover.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
+	if preserve {
+		preserver.apply(resp.GetInfo(), receiver)
+	}
 	return resp, nil
 }
 
@@ -244,23 +275,58 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 	} else {
 		// Plan every task before changing any, so a rejected batch is returned unmodified.
 		type plannedTask struct {
-			attrs *replicationspb.NamespaceTaskAttributes
-			plan  failoverVersionPlan
+			attrs    *replicationspb.NamespaceTaskAttributes
+			failover failoverVersionPlan
+			receiver *namespaceReceiverRecord
+		}
+		preserver := s.overrides.namespaceFieldPreserver
+		var receivers map[string]*namespaceReceiverRecord
+		if preserver != nil {
+			if resp.GetMessages() == nil {
+				return nil, status.Error(codes.Unavailable, "missing namespace replication page in sender response")
+			}
+			receivers = make(map[string]*namespaceReceiverRecord)
 		}
 		var planned []plannedTask
 		for _, task := range resp.GetMessages().GetReplicationTasks() {
+			taskType := task.GetTaskType()
 			attrs := task.GetNamespaceTaskAttributes()
 			if attrs == nil {
+				if preserver != nil && taskType == enumsspb.REPLICATION_TASK_TYPE_NAMESPACE_TASK {
+					return nil, status.Errorf(codes.Unavailable, "namespace replication task %d is missing namespace attributes", task.GetSourceTaskId())
+				}
 				continue
 			}
-			plan, err := s.planNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), attrs.GetFailoverVersion(), attrs.GetFailoverHistory())
+			var receiver *namespaceReceiverRecord
+			if preserver != nil && taskType == enumsspb.REPLICATION_TASK_TYPE_NAMESPACE_TASK {
+				id := attrs.GetId()
+				if err := validateNamespaceFieldSnapshot(id, attrs.GetInfo()); err != nil {
+					return nil, fmt.Errorf("namespace replication task %d: %w", task.GetSourceTaskId(), err)
+				}
+				receiver = receivers[id]
+				if receiver == nil {
+					receiver = &namespaceReceiverRecord{}
+					receivers[id] = receiver
+				}
+			}
+			failover, err := s.planNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), attrs.GetFailoverVersion(), attrs.GetFailoverHistory())
 			if err != nil {
 				return nil, err
 			}
-			planned = append(planned, plannedTask{attrs, plan})
+			planned = append(planned, plannedTask{attrs: attrs, failover: failover, receiver: receiver})
+		}
+		if preserver != nil {
+			if err := preserver.readReceiverBatch(ctx, receivers); err != nil {
+				s.loggers.Get(logging.AdminService).Error("Failed to read namespace replication receivers", tag.NewStringTag("Cluster", in0.GetClusterName()),
+					tag.Error(err), tag.Operation("GetNamespaceReplicationMessages"))
+				return nil, err
+			}
 		}
 		for _, p := range planned {
-			p.plan.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
+			p.failover.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
+			if p.receiver != nil {
+				preserver.apply(p.attrs.GetInfo(), p.receiver.info)
+			}
 		}
 		if !s.overrides.CustomSearchAttributeAliases.IsEnabled() {
 			return resp, nil
