@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -59,6 +60,7 @@ type (
 		// CustomSearchAttributeAliases are the per-namespace custom search attribute aliases
 		// (internal field name -> customer-provided name). Inbound only.
 		CustomSearchAttributeAliases config.CustomSAAliasConfig
+		namespaceExportPolicy        *namespaceExportPolicy
 	}
 )
 
@@ -227,11 +229,20 @@ func (s *adminServiceProxyServer) GetNamespace(ctx context.Context, in0 *adminse
 	if err != nil {
 		return nil, err
 	}
-	plan, err := s.planNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), resp.GetFailoverVersion(), resp.GetFailoverHistory())
+	namespaceID := cmp.Or(in0.GetId(), resp.GetInfo().GetId())
+	exportMode, err := s.planNamespaceExportMode(namespaceID, resp.GetInfo())
 	if err != nil {
 		return nil, err
 	}
-	plan.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
+	failover, err := s.planNamespaceFailoverVersion(ctx, resp.GetInfo().GetName(), resp.GetReplicationConfig(), resp.GetFailoverVersion(), resp.GetFailoverHistory())
+	if err != nil {
+		return nil, err
+	}
+	if err := exportMode.report(ctx); err != nil {
+		return nil, err
+	}
+	failover.apply(&resp.FailoverVersion, resp.GetFailoverHistory())
+	exportMode.apply(resp.GetInfo())
 	return resp, nil
 }
 
@@ -244,8 +255,9 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 	} else {
 		// Plan every task before changing any, so a rejected batch is returned unmodified.
 		type plannedTask struct {
-			attrs *replicationspb.NamespaceTaskAttributes
-			plan  failoverVersionPlan
+			attrs      *replicationspb.NamespaceTaskAttributes
+			failover   failoverVersionPlan
+			exportMode *namespaceExportModeRewrite
 		}
 		var planned []plannedTask
 		for _, task := range resp.GetMessages().GetReplicationTasks() {
@@ -253,14 +265,19 @@ func (s *adminServiceProxyServer) GetNamespaceReplicationMessages(ctx context.Co
 			if attrs == nil {
 				continue
 			}
-			plan, err := s.planNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), attrs.GetFailoverVersion(), attrs.GetFailoverHistory())
+			exportMode, err := s.planNamespaceExportMode(attrs.GetId(), attrs.GetInfo())
 			if err != nil {
 				return nil, err
 			}
-			planned = append(planned, plannedTask{attrs, plan})
+			failover, err := s.planNamespaceFailoverVersion(ctx, attrs.GetInfo().GetName(), attrs.GetReplicationConfig(), attrs.GetFailoverVersion(), attrs.GetFailoverHistory())
+			if err != nil {
+				return nil, err
+			}
+			planned = append(planned, plannedTask{attrs: attrs, failover: failover, exportMode: exportMode})
 		}
 		for _, p := range planned {
-			p.plan.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
+			p.failover.apply(&p.attrs.FailoverVersion, p.attrs.GetFailoverHistory())
+			p.exportMode.apply(p.attrs.GetInfo())
 		}
 		if !s.overrides.CustomSearchAttributeAliases.IsEnabled() {
 			return resp, nil

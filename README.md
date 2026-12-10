@@ -34,6 +34,8 @@ Within the same network, you can use the S2S-proxy as a simple way to rename a n
 as it migrates into a different cluster. Configure the proxy in TCP mode with the two Temporal servers directly and
 specify the namespace mapping between them.
 
+One proxy can [apply a configured namespace export mode](docs/namespace-export-mode.md) to snapshots in both directions.
+
 ### Crossing WAN with Mux-mode
 Between two different networks, a server operator can cooperate with a client to connect a cluster between a publicly
 exposed endpoint and the client's local Temporal Cluster, without ever exposing a port into the client deployment.
