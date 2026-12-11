@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/proxy/pkg/codec"
 	"go.temporal.io/server/common/primitives"
 	"go.temporal.io/server/common/worker_versioning"
+	adminproxy "go.temporal.io/server/proxy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -507,7 +508,7 @@ func adminUnary(req, resp *adminVisit, obs VisitErrorObserver) grpc.UnaryClientI
 		var run RunRef
 		if named, ok := request.(interface{ GetNamespaceId() string }); ok {
 			if id := named.GetNamespaceId(); id != "" {
-				ctx = withNamespaceID(ctx, id)
+				ctx = adminproxy.WithNamespaceID(ctx, id)
 				run.NamespaceID = id
 			}
 		}
@@ -762,7 +763,7 @@ func namespaceBinder(names NamespaceResolver, label func(string) string, strict 
 	}
 
 	return func(ctx context.Context, ns string) (binding, error) {
-		id, ok := namespaceIDFrom(ctx)
+		id, ok := adminproxy.NamespaceIDFromContext(ctx)
 		if !ok || id == "" {
 			if stamped, _ := ctx.Value(NamespaceKey).(string); stamped != "" {
 				return bound(stamped), nil

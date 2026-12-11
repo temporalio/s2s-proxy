@@ -10,8 +10,6 @@ import (
 // VisitType represents a visited protobuf type.
 type VisitType struct {
 	FieldName string
-	// Cycle marks a message that already appears earlier on the path.
-	Cycle bool
 	protoreflect.Descriptor
 }
 
@@ -22,18 +20,6 @@ func (v VisitType) AsMessage() (protoreflect.MessageDescriptor, bool) {
 	case VisitType:
 		return d.AsMessage()
 	case protoreflect.MessageDescriptor:
-		return d, true
-	default:
-		return nil, false
-	}
-}
-
-// AsField returns the field descriptor behind v.
-func (v VisitType) AsField() (protoreflect.FieldDescriptor, bool) {
-	switch d := v.Descriptor.(type) {
-	case VisitType:
-		return d.AsField()
-	case protoreflect.FieldDescriptor:
 		return d, true
 	default:
 		return nil, false

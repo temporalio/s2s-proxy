@@ -7,17 +7,20 @@ import (
 )
 
 func TestOpaqueKind(t *testing.T) {
-	// Real paths from payload_visitor_gen.go, one per shape the visitor reports.
+	// Paths the admin walker reports, one per shape.
 	cases := map[string]string{
-		"StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncHsmAttributes/SyncHSMAttributes/StateMachineNode/StateMachineNode/Data":                                                                                                                                          "hsm",
-		"StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Attributes/SyncHsmAttributes/SyncHSMAttributes/StateMachineNode/StateMachineNode/Children[nexus]/op-1/Data":                                                                                                                     "hsm",
-		"SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ExecutionInfo/WorkflowExecutionInfo/StateMachineTimers/StateMachineTimerGroup/Infos/StateMachineTaskInfo/Data":                                        "hsm",
-		"SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Data":                                                                                                                            "chasm",
-		"SyncWorkflowStateResponse/VersionedTransitionArtifact/VersionedTransitionArtifact/StateAttributes/SyncWorkflowStateSnapshotAttributes/SyncWorkflowStateSnapshotAttributes/State/WorkflowMutableState/ChasmNodes/ChasmNode/Metadata/ChasmNodeMetadata/Attributes/ComponentAttributes/ChasmComponentAttributes/PureTasks/ChasmComponentAttributes_Task/Data": "chasm",
-		"StreamWorkflowReplicationMessagesResponse/Attributes/Messages/WorkflowReplicationMessages/ReplicationTasks/ReplicationTask/Data":                                                                                                                                                                                                                           "task",
-		"AddTasksRequest/Tasks/AddTasksRequest_Task/Blob":                      "task",
-		"GetDLQTasksResponse/DlqTasks/HistoryDLQTask/Payload/HistoryTask/Blob": "task",
-		"ImportWorkflowExecutionRequest/Token":                                 "other",
+		"Messages/ReplicationTasks[0]/SyncHsmAttributes/StateMachineNode/Children[nexus]/MachinesById[op-1]/Data":                                                                          "hsm",
+		"Messages/ReplicationTasks[0]/SyncWorkflowStateTaskAttributes/WorkflowState/ExecutionInfo/StateMachineTimers[0]/Infos[0]/Data":                                                     "hsm",
+		"Messages/ReplicationTasks[0]/SyncVersionedTransitionTaskAttributes/VersionedTransitionArtifact/SyncWorkflowStateMutationAttributes/StateMutation/UpdatedSubStateMachines[0]/Data": "hsm",
+		"Messages/ReplicationTasks[0]/SyncWorkflowStateTaskAttributes/WorkflowState/ChasmNodes[k]/Data":                                                                                    "chasm",
+		"Messages/ReplicationTasks[0]/SyncWorkflowStateTaskAttributes/WorkflowState/ChasmNodes[k]/Metadata/ComponentAttributes/SideEffectTasks[0]/Data":                                    "chasm",
+		"Tasks[0]/ChasmTaskInfo/Data":        "chasm",
+		"Messages/ReplicationTasks[2]/Data":  "task",
+		"ReplicationTasks[0]/Data":           "task",
+		"Tasks[0]/Blob":                      "task",
+		"DlqTasks[0]/Payload/Blob":           "task",
+		"Token":                              "other",
+		"Messages/ReplicationTasks[0]/Datas": "other",
 	}
 
 	for path, want := range cases {

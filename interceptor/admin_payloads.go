@@ -5,15 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/history/v1"
 	"go.temporal.io/api/proxy"
-	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
-	"go.temporal.io/server/common/persistence/serialization"
-	"go.temporal.io/server/service/history/tasks"
+	adminproxy "go.temporal.io/server/proxy"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	s2scommon "github.com/temporalio/s2s-proxy/common"
 )
@@ -25,9 +26,10 @@ type AdminVisitOptions struct {
 	// server-internal messages. SkipSearchAttributes applies to both.
 	PayloadOptions *proxy.VisitPayloadsOptions
 	// Opaque is called with the path and contents of every non-empty field whose
-	// payloads cannot be reached, such as HSM and CHASM state. The visitor does
-	// not know which direction it runs in, so the caller decides: an error stops
-	// the visit, nil lets the data through as it is.
+	// payloads cannot be reached, such as HSM state and CHASM data whose type
+	// cannot be resolved. The visitor does not know which direction it runs in,
+	// so the caller decides: an error stops the visit, nil lets the data through
+	// as it is.
 	Opaque func(path string, data []byte) error
 	// FailureOptions, when set, is passed to proxy.VisitFailures for every public
 	// API message reached and for the history events in every event blob, so
@@ -46,8 +48,9 @@ type AdminVisitOptions struct {
 
 // VisitAdminPayloads calls opts.Payloads.Visitor for every payload in msg, an
 // admin service request or response, including the replication tasks, history
-// tasks, and history events inside it, and reports opaque data it cannot see into to
-// opts.Opaque. Messages that are not admin service messages are left alone.
+// tasks, history events, and CHASM state inside it, and reports opaque data it
+// cannot see into to opts.Opaque. Messages that are not admin service messages,
+// or what they carry, are left alone.
 //
 // Search attributes are skipped when opts.Payloads.SkipSearchAttributes is set.
 func VisitAdminPayloads(ctx context.Context, msg proto.Message, opts AdminVisitOptions) error {
@@ -57,28 +60,187 @@ func VisitAdminPayloads(ctx context.Context, msg proto.Message, opts AdminVisitO
 	if opts.Opaque == nil {
 		return errors.New("visiting admin payloads requires an opaque data handler")
 	}
+	if !isAdminMessage(msg) {
+		return nil
+	}
 
 	return visitAdminPayloads(ctx, msg, opts)
 }
 
-// namespaceIDKey is where the generated visitor leaves the namespace ID of the
-// part of an admin message being visited.
-type namespaceIDKey struct{}
+// isAdminMessage reports whether msg is a server-internal message the upstream
+// walker accepts: an admin service message, or something one carries. The
+// walker accepts public API messages too, which this proxy leaves alone at the
+// root.
+func isAdminMessage(msg proto.Message) bool {
+	if msg == nil {
+		return false
+	}
 
-// withNamespaceID returns ctx carrying id, the namespace ID the part of an admin
-// message about to be visited names. One message can carry replication tasks
-// from many namespaces, so the generated visitor calls this for each part that
-// names one, and the payloads below it see that part's ID. The ID is stored as
-// found, empty included; making sense of it is left to whoever reads it.
-func withNamespaceID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, namespaceIDKey{}, id)
+	name := msg.ProtoReflect().Descriptor().FullName()
+	return !strings.HasPrefix(string(name), "temporal.api.") && adminproxy.Covers(name)
 }
 
-// namespaceIDFrom returns the namespace ID withNamespaceID put on ctx, and
-// whether there was one.
-func namespaceIDFrom(ctx context.Context) (string, bool) {
-	id, ok := ctx.Value(namespaceIDKey{}).(string)
-	return id, ok
+// visitAdminPayloads walks msg with the upstream admin walker, recording on the
+// context the run, memo, and run history each part belongs to.
+func visitAdminPayloads(ctx context.Context, msg proto.Message, opts AdminVisitOptions) error {
+	return adminproxy.Visit(ctx, msg, adminproxy.VisitOptions{
+		Payloads:      opts.PayloadOptions,
+		Failures:      opts.FailureOptions,
+		FailuresAfter: opts.FailuresAfter,
+		Opaque: func(_ context.Context, path string, data []byte) error {
+			return opts.Opaque(path, data)
+		},
+		EventBlobFallback: repairEventBlob,
+		MessageHook:       scopeMessage,
+	})
+}
+
+// scopeMessage is the walker's MessageHook. It puts on ctx what m tells the
+// payloads below it: the run m names, the keys of the memo it holds, and, for
+// the events of a run's own history, the run's task queue.
+//
+// The walker puts the namespace ID of a message with a namespace_id field on
+// the context itself. Mutable state keeps its ID in its execution info, while
+// its activities and CHASM nodes sit beside that, not under it, so the ID is
+// put on the context here for everything in it.
+func scopeMessage(ctx context.Context, m proto.Message) (context.Context, error) {
+	switch m := m.(type) {
+	case *history.History:
+		if p, ok := adminproxy.PathFromContext(ctx); ok && runHistoryBlobs[p.FieldName()] {
+			ctx = withStartedTaskQueue(ctx, m.GetEvents())
+		}
+
+		return ctx, nil
+	case *persistence.WorkflowMutableState:
+		ctx = adminproxy.WithNamespaceID(ctx, m.GetExecutionInfo().GetNamespaceId())
+	case *persistence.WorkflowMutableStateMutation:
+		ctx = adminproxy.WithNamespaceID(ctx, m.GetExecutionInfo().GetNamespaceId())
+	}
+
+	s := scopeOf(m.ProtoReflect().Descriptor())
+	if s.run != nil {
+		ctx = withRun(ctx, s.run(m))
+	}
+	if s.memo != nil {
+		ctx = withMemo(ctx, memoOf(m, s.memo))
+	}
+
+	return ctx, nil
+}
+
+// runHistoryBlobs are the event blob fields holding the history of the run
+// their message names, as opposed to a continue-as-new run's events (visited
+// under the parent's run) or events reapplied from elsewhere. A started event
+// at the head of one is that run's start, so the run's task queue is read from
+// it. A field left out only costs the classifier a lookup.
+var runHistoryBlobs = map[protoreflect.FullName]bool{
+	"temporal.server.api.replication.v1.HistoryTaskAttributes.events":                              true,
+	"temporal.server.api.replication.v1.HistoryTaskAttributes.events_batches":                      true,
+	"temporal.server.api.replication.v1.BackfillHistoryTaskAttributes.event_batches":               true,
+	"temporal.server.api.replication.v1.VersionedTransitionArtifact.event_batches":                 true,
+	"temporal.server.api.adminservice.v1.GetWorkflowExecutionRawHistoryV2Response.history_batches": true,
+	"temporal.server.api.adminservice.v1.GetWorkflowExecutionRawHistoryResponse.history_batches":   true,
+	"temporal.server.api.adminservice.v1.ImportWorkflowExecutionRequest.history_batches":           true,
+}
+
+// messageScope is what a message type names for the payloads below it. A nil
+// field names nothing.
+type messageScope struct {
+	// run reads the run a message of the type names.
+	run func(proto.Message) RunRef
+	// memo is the type's memo field, a map of payloads.
+	memo protoreflect.FieldDescriptor
+}
+
+// scopes caches messageScope by message type.
+var scopes sync.Map // protoreflect.FullName -> messageScope
+
+// scopeOf returns the messageScope of messages of type md.
+func scopeOf(md protoreflect.MessageDescriptor) messageScope {
+	if s, ok := scopes.Load(md.FullName()); ok {
+		return s.(messageScope)
+	}
+
+	s := messageScope{run: runReader(md)}
+	if f := md.Fields().ByName("memo"); isMemoMap(f) {
+		s.memo = f
+	}
+	scopes.Store(md.FullName(), s)
+
+	return s
+}
+
+// runReader returns how to read the run a message of type md names, or nil
+// when it names none. Mutable state, in full or as a mutation, names its run
+// in its execution info and state. Any other message names one with string
+// namespace_id, workflow_id, and run_id fields of its own. A message with a
+// run_id but no workflow_id, such as NewRunInfo, names no run, so a
+// continue-as-new run is visited under its parent's.
+func runReader(md protoreflect.MessageDescriptor) func(proto.Message) RunRef {
+	switch md.FullName() {
+	case "temporal.server.api.persistence.v1.WorkflowMutableState":
+		return func(m proto.Message) RunRef {
+			s := m.(*persistence.WorkflowMutableState)
+			return mutableStateRun(s.GetExecutionInfo(), s.GetExecutionState())
+		}
+	case "temporal.server.api.persistence.v1.WorkflowMutableStateMutation":
+		return func(m proto.Message) RunRef {
+			s := m.(*persistence.WorkflowMutableStateMutation)
+			return mutableStateRun(s.GetExecutionInfo(), s.GetExecutionState())
+		}
+	}
+
+	ns, wf, run := stringField(md, "namespace_id"), stringField(md, "workflow_id"), stringField(md, "run_id")
+	if ns == nil || wf == nil || run == nil {
+		return nil
+	}
+
+	return func(m proto.Message) RunRef {
+		r := m.ProtoReflect()
+		return RunRef{NamespaceID: r.Get(ns).String(), WorkflowID: r.Get(wf).String(), RunID: r.Get(run).String()}
+	}
+}
+
+// mutableStateRun is the run mutable state with info and state names.
+func mutableStateRun(info *persistence.WorkflowExecutionInfo, state *persistence.WorkflowExecutionState) RunRef {
+	return RunRef{
+		NamespaceID: info.GetNamespaceId(),
+		WorkflowID:  info.GetWorkflowId(),
+		RunID:       state.GetRunId(),
+		TaskQueue:   info.GetTaskQueue(),
+	}
+}
+
+// stringField returns md's singular string field called name, or nil.
+func stringField(md protoreflect.MessageDescriptor, name protoreflect.Name) protoreflect.FieldDescriptor {
+	f := md.Fields().ByName(name)
+	if f == nil || f.Kind() != protoreflect.StringKind || f.Cardinality() == protoreflect.Repeated {
+		return nil
+	}
+
+	return f
+}
+
+// isMemoMap reports whether f is a memo held as a map of payloads.
+func isMemoMap(f protoreflect.FieldDescriptor) bool {
+	return f != nil && f.IsMap() && f.MapKey().Kind() == protoreflect.StringKind &&
+		f.MapValue().Message() != nil && f.MapValue().Message().FullName() == payloadName
+}
+
+// memoOf returns the memo map f of m.
+func memoOf(m proto.Message, f protoreflect.FieldDescriptor) map[string]*common.Payload {
+	r := m.ProtoReflect()
+	if !r.Has(f) {
+		return nil
+	}
+
+	memo := map[string]*common.Payload{}
+	r.Get(f).Map().Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
+		memo[k.String()] = v.Message().Interface().(*common.Payload)
+		return true
+	})
+
+	return memo
 }
 
 // RunRef names the workflow run the part of an admin message being visited
@@ -92,15 +254,15 @@ type RunRef struct {
 	TaskQueue string
 }
 
-// runKey is where the generated visitor leaves the RunRef of the part of an
-// admin message being visited.
+// runKey is where scopeMessage leaves the RunRef of the part of an admin
+// message being visited.
 type runKey struct{}
 
 // withRun returns ctx carrying r, the run the part of an admin message about to
-// be visited belongs to. Like withNamespaceID, the generated visitor calls this
-// for each part that names a run, and the payloads below it see that part's
-// run. A new run from continue-as-new is visited under its parent's run, since
-// it names no workflow of its own.
+// be visited belongs to. scopeMessage calls this for each part that names a
+// run, and the payloads below it see that part's run. A new run from
+// continue-as-new is visited under its parent's run, since it names no
+// workflow of its own.
 //
 // Parts nest: a task can hold a mutation of its run's state, and a partial
 // mutation can leave its own IDs empty. So an empty NamespaceID, WorkflowID,
@@ -127,10 +289,10 @@ func runFrom(ctx context.Context) (RunRef, bool) {
 type memoKeysKey struct{}
 
 // withMemo returns ctx carrying the key of each value of memo, the memo about
-// to be visited, so a visitor can tell which key a payload is under. The
-// generated visitor calls it for server-internal messages holding a memo as a
-// map, and memoContextHook for public Memo messages. The keys are copied
-// first: visiting writes payloads back into the map, concurrently for public
+// to be visited, so a visitor can tell which key a payload is under.
+// scopeMessage calls it for server-internal messages holding a memo as a map,
+// and memoContextHook for public Memo messages. The keys are copied first:
+// visiting writes payloads back into the map, concurrently for public
 // messages, so the map itself cannot be read while it is visited.
 func withMemo(ctx context.Context, memo map[string]*common.Payload) context.Context {
 	if len(memo) == 0 {
@@ -153,21 +315,20 @@ func memoKeyOf(ctx context.Context, p *common.Payload) (string, bool) {
 	return key, ok
 }
 
-// heartbeatDetailsKey is the context key holding true while heartbeat details
-// are being visited.
-type heartbeatDetailsKey struct{}
-
-// withHeartbeatDetails returns ctx marked as visiting heartbeat details. They
-// reach the payload visitor as a bare Payloads whose parent says nothing about
-// the field, so the generated visitor tags them.
-func withHeartbeatDetails(ctx context.Context) context.Context {
-	return context.WithValue(ctx, heartbeatDetailsKey{}, true)
+// heartbeatDetails are the fields holding an activity's heartbeat details.
+// They reach the payload visitor as a bare Payloads whose parent says nothing
+// about the field, so they are told by the path the walker records.
+var heartbeatDetails = map[protoreflect.FullName]bool{
+	"temporal.server.api.replication.v1.SyncActivityTaskAttributes.details":      true,
+	"temporal.server.api.persistence.v1.ActivityInfo.last_heartbeat_details":     true,
+	"temporal.server.chasm.lib.activity.proto.v1.ActivityHeartbeatState.details": true,
 }
 
-// inHeartbeatDetails reports whether ctx was marked by withHeartbeatDetails.
+// inHeartbeatDetails reports whether ctx is the visit context of heartbeat
+// details.
 func inHeartbeatDetails(ctx context.Context) bool {
-	v, _ := ctx.Value(heartbeatDetailsKey{}).(bool)
-	return v
+	p, ok := adminproxy.PathFromContext(ctx)
+	return ok && heartbeatDetails[p.FieldName()]
 }
 
 // memoContextHook is a proxy.VisitPayloadsOptions ContextHook that calls
@@ -183,46 +344,6 @@ func memoContextHook(next func(context.Context, proto.Message) (context.Context,
 
 		return next(ctx, m)
 	}
-}
-
-// visitPayloadInPlace runs the payload visitor over p, a payload held directly by
-// a server-internal message, and copies the result over p. Copying rather than
-// swapping the pointer means the generated code needs no setters, and it works
-// for map values too. proxy.VisitPayloads cannot do this: it does not accept a
-// bare Payload.
-func visitPayloadInPlace(ctx context.Context, opts AdminVisitOptions, p *common.Payload) error {
-	if p == nil {
-		return nil
-	}
-
-	vctx := &proxy.VisitPayloadsContext{Context: ctx, SinglePayloadRequired: true}
-	out, err := opts.PayloadOptions.Visitor(vctx, []*common.Payload{p})
-	if err != nil {
-		return err
-	}
-	if len(out) != 1 {
-		return fmt.Errorf("payload visitor returned %d payloads for a single payload, want 1", len(out))
-	}
-
-	// Resetting p when the visitor handed it back unchanged would wipe it.
-	if out[0] != p {
-		proto.Reset(p)
-		proto.Merge(p, out[0])
-	}
-
-	return nil
-}
-
-// visitMessage hands a public API message to proxy.VisitPayloads, and to
-// proxy.VisitFailures when there is failure work, which already know every
-// payload and failure such a message can hold. An unset field arrives as a typed
-// nil, which is skipped.
-func visitMessage(ctx context.Context, opts AdminVisitOptions, m proto.Message) error {
-	if m == nil || !m.ProtoReflect().IsValid() {
-		return nil
-	}
-
-	return visitPublic(ctx, opts, m)
 }
 
 // visitPublic visits m's payloads, and its failures when opts has failure work,
@@ -246,51 +367,11 @@ func visitPublic(ctx context.Context, opts AdminVisitOptions, m proto.Message) e
 	return second()
 }
 
-// visitEventBlob visits the payloads in a blob of serialized history events and
-// writes the reserialized events back into the same blob. It always
-// reserializes: deciding whether anything changed would mean trusting the
-// visitor never to edit a payload in place, and getting that wrong would leave
-// plaintext in the blob. A blob that cannot be decoded is an error rather than
-// something to pass along unread.
-func visitEventBlob(ctx context.Context, opts AdminVisitOptions, blob *common.DataBlob) error {
-	return visitEvents(ctx, opts, blob, false)
-}
-
-// visitRunHistoryBlob is visitEventBlob for a blob of the history of the run
-// on ctx. When the blob starts with the run's started event, the payloads in
-// it see the run's task queue, so classifying the run needs no lookup. The
-// queue can be trusted: a user cannot start a run on one of the server's
-// reserved per-namespace queues.
-func visitRunHistoryBlob(ctx context.Context, opts AdminVisitOptions, blob *common.DataBlob) error {
-	return visitEvents(ctx, opts, blob, true)
-}
-
-func visitEvents(ctx context.Context, opts AdminVisitOptions, blob *common.DataBlob, runHistory bool) error {
-	if blob == nil || len(blob.GetData()) == 0 {
-		return nil
-	}
-
-	events, err := DeserializeEvents(blob)
-	if err != nil {
-		return err
-	}
-
-	if runHistory {
-		ctx = withStartedTaskQueue(ctx, events)
-	}
-
-	if err := visitPublic(ctx, opts, &history.History{Events: events}); err != nil {
-		return err
-	}
-
-	out, err := serializer.SerializeEvents(events)
-	if err != nil {
-		return fmt.Errorf("failed to serialize history events: %w", err)
-	}
-
-	blob.EncodingType = out.GetEncodingType()
-	blob.Data = out.GetData()
-	return nil
+// repairEventBlob is the walker's EventBlobFallback. It repairs the invalid
+// UTF-8 old servers could write, which the current protos refuse. Any other
+// decode error fails the visit rather than passing the blob along unread.
+func repairEventBlob(_ context.Context, blob *common.DataBlob, decodeErr error) ([]*history.HistoryEvent, error) {
+	return repairEvents(blob, decodeErr)
 }
 
 // DeserializeEvents decodes a blob of serialized history events, repairing
@@ -300,6 +381,14 @@ func DeserializeEvents(blob *common.DataBlob) ([]*history.HistoryEvent, error) {
 	if err == nil {
 		return events, nil
 	}
+
+	return repairEvents(blob, err)
+}
+
+// repairEvents decodes blob, which failed to decode with err, after repairing
+// its invalid UTF-8. It fails with err when err is no UTF-8 error or there is
+// nothing to repair.
+func repairEvents(blob *common.DataBlob, err error) ([]*history.HistoryEvent, error) {
 	if !s2scommon.IsInvalidUTF8Error(err) {
 		return nil, fmt.Errorf("failed to deserialize history events: %w", err)
 	}
@@ -333,83 +422,4 @@ func withStartedTaskQueue(ctx context.Context, events []*history.HistoryEvent) c
 	}
 
 	return withRun(ctx, RunRef{TaskQueue: tq})
-}
-
-// taskInfoByCategory returns an empty message of the type a serialized history
-// task of each persisted category decodes to. The generator walks the same
-// types as DecodeTargets.
-var taskInfoByCategory = map[int32]func() proto.Message{
-	tasks.CategoryIDTransfer:    func() proto.Message { return &persistence.TransferTaskInfo{} },
-	tasks.CategoryIDTimer:       func() proto.Message { return &persistence.TimerTaskInfo{} },
-	tasks.CategoryIDReplication: func() proto.Message { return &persistence.ReplicationTaskInfo{} },
-	tasks.CategoryIDVisibility:  func() proto.Message { return &persistence.VisibilityTaskInfo{} },
-	tasks.CategoryIDArchival:    func() proto.Message { return &persistence.ArchivalTaskInfo{} },
-	tasks.CategoryIDOutbound:    func() proto.Message { return &persistence.OutboundTaskInfo{} },
-}
-
-// visitAddTasksRequestTask decodes the history task in t by its category, visits
-// it, and writes the reencoded task back into the same blob. Like
-// visitEventBlob, it always reencodes. A task it cannot decode, including one
-// of a category registered at runtime, whose type the proxy does not know, is
-// reported whole as opaque, so the caller decides whether it may cross.
-func visitAddTasksRequestTask(ctx context.Context, opts AdminVisitOptions, path string, t *adminservice.AddTasksRequest_Task) error {
-	blob := t.GetBlob()
-	if len(blob.GetData()) == 0 {
-		return nil
-	}
-
-	newInfo, ok := taskInfoByCategory[t.GetCategoryId()]
-	if !ok {
-		return visitOpaque(opts, path+"/Blob", blob.GetData())
-	}
-
-	info := newInfo()
-	if err := serialization.Decode(blob, info); err != nil {
-		return visitOpaque(opts, path+"/Blob", blob.GetData())
-	}
-
-	if err := visitAdminPayloads(ctx, info, opts); err != nil {
-		return err
-	}
-
-	out, err := serialization.Encode(info)
-	if err != nil {
-		return fmt.Errorf("%s: failed to serialize history task: %w", path, err)
-	}
-
-	blob.EncodingType = out.GetEncodingType()
-	blob.Data = out.GetData()
-	return nil
-}
-
-// visitOpaque reports non-empty data the visitor cannot see inside.
-func visitOpaque(opts AdminVisitOptions, path string, data []byte) error {
-	if len(data) == 0 {
-		return nil
-	}
-
-	return opts.Opaque(path, data)
-}
-
-// visitStateMachineNode reports the data of n and of every node below it. The
-// tree is recursive, which generated code cannot unroll, so it is walked here.
-func visitStateMachineNode(ctx context.Context, opts AdminVisitOptions, path string, n *persistence.StateMachineNode) error {
-	if n == nil {
-		return nil
-	}
-
-	if err := visitOpaque(opts, path+"/Data", n.GetData()); err != nil {
-		return err
-	}
-
-	for typ, machines := range n.GetChildren() {
-		for id, child := range machines.GetMachinesById() {
-			childPath := fmt.Sprintf("%s/Children[%s]/%s", path, typ, id)
-			if err := visitStateMachineNode(ctx, opts, childPath, child); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
 }

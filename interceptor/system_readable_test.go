@@ -12,7 +12,8 @@ import (
 	"go.temporal.io/sdk/converter"
 	_ "go.temporal.io/server/api/batch/v1"      // registers the message types
 	_ "go.temporal.io/server/api/deployment/v1" // registers the message types
-	_ "go.temporal.io/server/api/schedule/v1"   // registers the message types
+	replication "go.temporal.io/server/api/replication/v1"
+	_ "go.temporal.io/server/api/schedule/v1" // registers the message types
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -126,7 +127,7 @@ func TestSystemReadable(t *testing.T) {
 		"plain marker details":           {ctx, marker, markerDetails, true, ""},
 		"plain marker header":            {ctx, marker.GetHeader(), markerHeader, false, "unlisted_position"},
 		"plain activity result":          {ctx, completed, result, true, ""},
-		"plain heartbeat details":        {withHeartbeatDetails(ctx), nil, plainPayload(`{"PageToken":"x"}`), true, ""},
+		"plain heartbeat details":        {heartbeatCtx(t), nil, plainPayload(`{"PageToken":"x"}`), true, ""},
 		"plain server memo value":        {memoCtx, nil, memoValue, true, ""},
 		"payloads wrapper under signal":  {ctx, signal, typedPayload(converter.MetadataEncodingProtoJSON, payloadsName), true, ""},
 	} {
@@ -166,4 +167,31 @@ func TestListedPositionsHoldOnePayloadField(t *testing.T) {
 		}
 		require.Equal(t, []protoreflect.Name{want}, direct, "payload fields of %s", msg.ProtoReflect().Descriptor().FullName())
 	}
+}
+
+// heartbeatCtx returns the visit context the admin walker gives heartbeat
+// details, which only a visit can build: the walker records the path.
+func heartbeatCtx(t *testing.T) context.Context {
+	t.Helper()
+
+	task := &replication.ReplicationTask{Attributes: &replication.ReplicationTask_SyncActivityTaskAttributes{
+		SyncActivityTaskAttributes: &replication.SyncActivityTaskAttributes{
+			Details: &common.Payloads{Payloads: []*common.Payload{{Data: []byte("details")}}},
+		},
+	}}
+
+	var got context.Context
+	opts := AdminVisitOptions{
+		PayloadOptions: &proxy.VisitPayloadsOptions{
+			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
+				got = vctx.Context
+				return in, nil
+			},
+		},
+		Opaque: func(string, []byte) error { return nil },
+	}
+	require.NoError(t, VisitAdminPayloads(t.Context(), streamResponse(task), opts))
+	require.NotNil(t, got)
+
+	return got
 }

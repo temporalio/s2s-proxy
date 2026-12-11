@@ -2,8 +2,6 @@ package interceptor
 
 import (
 	"context"
-	"os"
-	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -111,17 +109,22 @@ func TestVisitNestedNoPayloads(t *testing.T) {
 	require.Zero(t, calls.Load())
 }
 
-// ActivityInfo can hold payloads, but the generated visitor only reaches it
-// inside mutable state, so on its own it must not pass unread.
+// uncoveredMessage can hold payloads, but no admin message carries it, so the
+// admin walker has no case for it.
+func uncoveredMessage() *persistence.NexusEndpointEntry {
+	return &persistence.NexusEndpointEntry{Endpoint: &persistence.NexusEndpoint{
+		Spec: &persistence.NexusEndpointSpec{Description: &common.Payload{Data: []byte("description")}},
+	}}
+}
+
+// A nested message the admin walker cannot see into must not pass unread.
 func TestVisitNestedUncoveredType(t *testing.T) {
-	in, err := converter.NewProtoPayloadConverter().ToPayload(&persistence.ActivityInfo{
-		LastHeartbeatDetails: &common.Payloads{Payloads: []*common.Payload{{Data: []byte("details")}}},
-	})
+	in, err := converter.NewProtoPayloadConverter().ToPayload(uncoveredMessage())
 	require.NoError(t, err)
 
 	var calls atomic.Int32
 	out, err := visitNested(context.Background(), in, sealOpts(&calls), nil)
-	require.ErrorContains(t, err, "temporal.server.api.persistence.v1.ActivityInfo")
+	require.ErrorContains(t, err, "temporal.server.api.persistence.v1.NexusEndpointEntry")
 	require.Nil(t, out)
 	require.Zero(t, calls.Load())
 }
@@ -168,34 +171,32 @@ func TestVisitNestedBarePayload(t *testing.T) {
 	require.Zero(t, calls.Load())
 }
 
-// nestedRoots holds exactly the messages of nestedPackages that canHoldPayload
-// says can hold a payload, and each has a case in the generated visitor.
-func TestNestedRootsMatchNestedPackages(t *testing.T) {
-	src, err := os.ReadFile("admin_payloads_gen.go")
-	require.NoError(t, err)
+// nestedPackages are the server packages whose messages the batcher,
+// scheduler, and worker deployment workflows pass to each other as payloads.
+var nestedPackages = []protoreflect.FullName{
+	"temporal.server.api.batch.v1",
+	"temporal.server.api.deployment.v1",
+	"temporal.server.api.schedule.v1",
+}
 
+// Every message of nestedPackages that canHoldPayload says can hold a payload
+// is one the admin walker visits, so visitNested never finds it uncovered.
+func TestNestedPackagesAreCovered(t *testing.T) {
 	pkgs := map[protoreflect.FullName]bool{}
 	for _, p := range nestedPackages {
-		pkgs[protoreflect.FullName(p)] = true
+		pkgs[p] = true
 	}
 
-	want := map[string]bool{}
+	var checked int
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
 		md := mt.Descriptor()
 		if pkgs[md.ParentFile().Package()] && canHoldPayload(md) {
-			want[string(md.FullName())] = true
+			checked++
+			require.True(t, isAdminMessage(mt.New().Interface()), "%s can hold payloads but the admin walker does not cover it", md.FullName())
 		}
 		return true
 	})
-	require.NotEmpty(t, want)
-	require.Equal(t, want, nestedRoots)
-
-	for name := range nestedRoots {
-		mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(name))
-		require.NoError(t, err, name)
-		goName := reflect.TypeOf(mt.Zero().Interface()).Elem().Name()
-		require.Regexp(t, `(?m)^\tcase \*\w+\.`+goName+`:$`, string(src), "%s has no case in the generated visitor", name)
-	}
+	require.NotZero(t, checked)
 }
 
 func TestVisitNestedRequiresVisitor(t *testing.T) {
@@ -349,9 +350,7 @@ func TestVisitNestedRefusesUnknownFields(t *testing.T) {
 // Every way a nested payload can fail to be seen into is a nestedDecodeError,
 // which the open side can tell from a failure to open.
 func TestVisitNestedDecodeFailuresAreTyped(t *testing.T) {
-	uncovered, err := converter.NewProtoPayloadConverter().ToPayload(&persistence.ActivityInfo{
-		LastHeartbeatDetails: &common.Payloads{Payloads: []*common.Payload{{Data: []byte("details")}}},
-	})
+	uncovered, err := converter.NewProtoPayloadConverter().ToPayload(uncoveredMessage())
 	require.NoError(t, err)
 
 	for name, tc := range map[string]struct {

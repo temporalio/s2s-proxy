@@ -173,9 +173,13 @@ profiling:
 #         uri: "extension://hsm/replication"
 #         duration: 1h
 #         renewBefore: 15m
-#       # HSM and CHASM state cannot be sealed, because the receiving server
-#       # decodes it. By default an admin call or replication stream carrying
-#       # it fails. Set this to send it to the peer unsealed instead.
+#       # Some data cannot be sealed, because the receiving server decodes it
+#       # and the proxy cannot see the payloads inside: HSM state, CHASM data
+#       # of a type the proxy's server protos do not know or that does not
+#       # decode, and serialized tasks it cannot type. The payloads in CHASM
+#       # data it can type are sealed like any other. By default an admin
+#       # call or replication stream carrying such data fails. Set this to
+#       # send it to the peer unsealed instead.
 #       allowOpaquePlaintext: false
 #       # Keep what the server's own system workflows (schedules, batch
 #       # operations, worker deployments), the runs on its reserved
@@ -205,8 +209,10 @@ profiling:
 #       # that the run is missing, the proxy uses ordinary decryption. Other
 #       # failures on both lookups fail the replication message. With
 #       # local.credentials.identity "proxy" or "strip", the proxy checks this
-#       # at startup and refuses to start if either call is denied. CHASM (V2)
-#       # schedules are not supported yet. A proxy that is older, or has this
+#       # at startup and refuses to start if either call is denied. CHASM
+#       # executions, such as V2 schedules and standalone activities, are not
+#       # covered: their payloads are sealed like a customer run's, which has
+#       # not yet been verified through a handover. A proxy that is older, or has this
 #       # off, cannot open the nested payloads, so turn it on for the receiving
 #       # proxy first, and once system runs have replicated, don't roll it back
 #       # or turn it off there. Build the proxy with server protos at least as

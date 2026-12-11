@@ -1,6 +1,7 @@
 package interceptor
 
 import (
+	"regexp"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -31,12 +32,16 @@ func OpaqueKind(path string) string {
 		return "chasm"
 	case strings.Contains(path, "StateMachine"):
 		return "hsm"
-	case strings.HasSuffix(path, "/Blob"), strings.HasSuffix(path, "ReplicationTask/Data"):
+	case strings.HasSuffix(path, "/Blob"), replicationTaskData.MatchString(path):
 		return "task"
 	default:
 		return "other"
 	}
 }
+
+// replicationTaskData matches the path of a replication task's data, such as
+// "Messages/ReplicationTasks[2]/Data".
+var replicationTaskData = regexp.MustCompile(`(^|/)ReplicationTasks\[\d+\]/Data$`)
 
 // sealOpaque is the opaque handler for the sealing direction. Allowed, the data
 // goes through as it is and obs hears about it. Otherwise the message fails,
