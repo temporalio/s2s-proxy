@@ -639,7 +639,7 @@ func TestAdminEncryptorAddTasks(t *testing.T) {
 		err = adminCall(t, e.Unary, addTasks(int32(tasks.CategoryIDTransfer), withChasm),
 			new(adminservice.AddTasksResponse), func() error { return nil })
 		requireGenericVisitError(t, err, "cannot seal opaque chasm data")
-		require.Equal(t, []string{"chasm TransferTaskInfo/TaskDetails/ChasmTaskInfo/ChasmTaskInfo/Data"}, obs.rejected)
+		require.Equal(t, []string{"chasm Tasks[0]/ChasmTaskInfo/Data"}, obs.rejected)
 
 		err = adminCall(t, e.Unary, addTasks(int32(tasks.CategoryIDTransfer), without),
 			new(adminservice.AddTasksResponse), func() error { return nil })

@@ -154,7 +154,7 @@ func visitNestedMessage(ctx context.Context, p *common.Payload, opts AdminVisitO
 	switch {
 	case strings.HasPrefix(string(name), "temporal.api."):
 		err = visitPublic(ctx, opts, msg)
-	case nestedRoots[string(name)]:
+	case isAdminMessage(msg):
 		err = visitAdminPayloads(ctx, msg, opts)
 	case canHoldPayload(mt.Descriptor()):
 		return nil, decodeErr("uncovered_type", fmt.Errorf("nested payload %s can hold payloads, but no visitor covers it", name))

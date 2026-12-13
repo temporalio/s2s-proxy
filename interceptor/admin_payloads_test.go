@@ -18,6 +18,7 @@ import (
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
 	"go.temporal.io/server/common/persistence/serialization"
+	adminproxy "go.temporal.io/server/proxy"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/protobuf/proto"
 )
@@ -45,62 +46,6 @@ func sealOpts(calls *atomic.Int32) AdminVisitOptions {
 	}
 }
 
-func TestVisitPayloadInPlace(t *testing.T) {
-	t.Run("replaces contents behind the same pointer", func(t *testing.T) {
-		var calls atomic.Int32
-		p := &common.Payload{Data: []byte("x")}
-		held := p
-
-		require.NoError(t, visitPayloadInPlace(context.Background(), sealOpts(&calls), p))
-		require.Equal(t, "sealed:x", string(held.GetData()))
-		require.Equal(t, "test/sealed", string(held.GetMetadata()["encoding"]))
-		require.EqualValues(t, 1, calls.Load())
-	})
-
-	t.Run("visitor returning the same pointer leaves it intact", func(t *testing.T) {
-		opts := AdminVisitOptions{PayloadOptions: &proxy.VisitPayloadsOptions{
-			Visitor: func(_ *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) { return in, nil },
-		}}
-		p := &common.Payload{Data: []byte("x")}
-
-		require.NoError(t, visitPayloadInPlace(context.Background(), opts, p))
-		require.Equal(t, "x", string(p.GetData()))
-	})
-
-	t.Run("wrong payload count is an error", func(t *testing.T) {
-		opts := AdminVisitOptions{PayloadOptions: &proxy.VisitPayloadsOptions{
-			Visitor: func(*proxy.VisitPayloadsContext, []*common.Payload) ([]*common.Payload, error) { return nil, nil },
-		}}
-
-		err := visitPayloadInPlace(context.Background(), opts, &common.Payload{Data: []byte("x")})
-		require.ErrorContains(t, err, "returned 0 payloads for a single payload")
-	})
-
-	t.Run("nil is a no-op", func(t *testing.T) {
-		var calls atomic.Int32
-		require.NoError(t, visitPayloadInPlace(context.Background(), sealOpts(&calls), nil))
-		require.Zero(t, calls.Load())
-	})
-}
-
-func TestVisitMessage(t *testing.T) {
-	t.Run("delegates to proxy.VisitPayloads", func(t *testing.T) {
-		var calls atomic.Int32
-		f := &failure.Failure{EncodedAttributes: &common.Payload{Data: []byte("x")}}
-
-		require.NoError(t, visitMessage(context.Background(), sealOpts(&calls), f))
-		require.Equal(t, "sealed:x", string(f.GetEncodedAttributes().GetData()))
-	})
-
-	t.Run("typed nil is a no-op", func(t *testing.T) {
-		var calls atomic.Int32
-		var f *failure.Failure
-
-		require.NoError(t, visitMessage(context.Background(), sealOpts(&calls), f))
-		require.Zero(t, calls.Load())
-	})
-}
-
 func startedEvents() []*history.HistoryEvent {
 	return []*history.HistoryEvent{{
 		EventId:   1,
@@ -116,13 +61,22 @@ func startedEvents() []*history.HistoryEvent {
 	}}
 }
 
-func TestVisitEventBlob(t *testing.T) {
+// eventsResponse wraps blob in a stream response as a replication task's events.
+func eventsResponse(blob *common.DataBlob) *adminservice.StreamWorkflowReplicationMessagesResponse {
+	return streamResponse(&replication.ReplicationTask{
+		Attributes: &replication.ReplicationTask_HistoryTaskAttributes{
+			HistoryTaskAttributes: &replication.HistoryTaskAttributes{Events: blob},
+		},
+	})
+}
+
+func TestVisitAdminPayloadsEventBlob(t *testing.T) {
 	t.Run("seals payloads inside the blob and keeps the rest", func(t *testing.T) {
 		var calls atomic.Int32
 		blob, err := serializer.SerializeEvents(startedEvents())
 		require.NoError(t, err)
 
-		require.NoError(t, visitEventBlob(context.Background(), sealOpts(&calls), blob))
+		require.NoError(t, VisitAdminPayloads(context.Background(), eventsResponse(blob), sealOpts(&calls)))
 
 		events, err := serializer.DeserializeEvents(blob)
 		require.NoError(t, err)
@@ -136,8 +90,8 @@ func TestVisitEventBlob(t *testing.T) {
 
 	t.Run("empty blob is a no-op", func(t *testing.T) {
 		var calls atomic.Int32
-		require.NoError(t, visitEventBlob(context.Background(), sealOpts(&calls), &common.DataBlob{}))
-		require.NoError(t, visitEventBlob(context.Background(), sealOpts(&calls), nil))
+		require.NoError(t, VisitAdminPayloads(context.Background(), eventsResponse(&common.DataBlob{}), sealOpts(&calls)))
+		require.NoError(t, VisitAdminPayloads(context.Background(), eventsResponse(nil), sealOpts(&calls)))
 		require.Zero(t, calls.Load())
 	})
 
@@ -145,55 +99,46 @@ func TestVisitEventBlob(t *testing.T) {
 		var calls atomic.Int32
 		blob := &common.DataBlob{EncodingType: enums.ENCODING_TYPE_PROTO3, Data: []byte{0xff, 0xff, 0xff}}
 
-		err := visitEventBlob(context.Background(), sealOpts(&calls), blob)
+		err := VisitAdminPayloads(context.Background(), eventsResponse(blob), sealOpts(&calls))
 		require.ErrorContains(t, err, "failed to deserialize history events")
 	})
 }
 
-func TestVisitOpaque(t *testing.T) {
-	var got []string
-	opts := AdminVisitOptions{Opaque: func(path string, _ []byte) error {
-		got = append(got, path)
-		return nil
-	}}
-
-	require.NoError(t, visitOpaque(opts, "A/Data", nil))
-	require.NoError(t, visitOpaque(opts, "B/Data", []byte("x")))
-	require.Equal(t, []string{"B/Data"}, got)
-}
-
-func TestVisitStateMachineNode(t *testing.T) {
-	nested := &persistence.StateMachineNode{
-		Children: map[string]*persistence.StateMachineMap{
-			"nexus": {MachinesById: map[string]*persistence.StateMachineNode{
-				"op": {Children: map[string]*persistence.StateMachineMap{
-					"callback": {MachinesById: map[string]*persistence.StateMachineNode{
-						"cb": {Data: []byte("deep")},
+func TestVisitAdminPayloadsStateMachineNodes(t *testing.T) {
+	state := func() *adminservice.StreamWorkflowReplicationMessagesResponse {
+		return streamResponse(snapshotTask(&persistence.WorkflowMutableState{
+			ExecutionInfo: &persistence.WorkflowExecutionInfo{
+				SubStateMachinesByType: map[string]*persistence.StateMachineMap{
+					"nexus": {MachinesById: map[string]*persistence.StateMachineNode{
+						"op": {Children: map[string]*persistence.StateMachineMap{
+							"callback": {MachinesById: map[string]*persistence.StateMachineNode{
+								"cb": {Data: []byte("deep")},
+							}},
+						}},
 					}},
-				}},
-			}},
-		},
+				},
+			},
+		}))
 	}
 
 	t.Run("reaches data in nested children", func(t *testing.T) {
+		var calls atomic.Int32
 		var got []string
-		opts := AdminVisitOptions{Opaque: func(path string, data []byte) error {
-			got = append(got, path+"="+string(data))
+		opts := sealOpts(&calls)
+		opts.Opaque = func(_ string, data []byte) error {
+			got = append(got, string(data))
 			return nil
-		}}
+		}
 
-		require.NoError(t, visitStateMachineNode(context.Background(), opts, "Root", nested))
-		require.Equal(t, []string{"Root/Children[nexus]/op/Children[callback]/cb/Data=deep"}, got)
+		require.NoError(t, VisitAdminPayloads(context.Background(), state(), opts))
+		require.Equal(t, []string{"deep"}, got)
 	})
 
 	t.Run("error stops the visit", func(t *testing.T) {
-		opts := AdminVisitOptions{Opaque: func(string, []byte) error { return errors.New("refused") }}
-		require.ErrorContains(t, visitStateMachineNode(context.Background(), opts, "Root", nested), "refused")
-	})
-
-	t.Run("nil node is a no-op", func(t *testing.T) {
-		opts := AdminVisitOptions{Opaque: func(string, []byte) error { return errors.New("must not be called") }}
-		require.NoError(t, visitStateMachineNode(context.Background(), opts, "Root", nil))
+		var calls atomic.Int32
+		opts := sealOpts(&calls)
+		opts.Opaque = func(string, []byte) error { return errors.New("refused") }
+		require.ErrorContains(t, VisitAdminPayloads(context.Background(), state(), opts), "refused")
 	})
 }
 
@@ -223,7 +168,7 @@ func TestVisitEventBlobUnrepairableUTF8(t *testing.T) {
 	blob.Data = bytes.Replace(blob.Data, []byte("MARKERNS"), []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, 1)
 	original := bytes.Clone(blob.Data)
 
-	err = visitEventBlob(context.Background(), sealOpts(&calls), blob)
+	err = VisitAdminPayloads(context.Background(), eventsResponse(blob), sealOpts(&calls))
 	require.ErrorContains(t, err, "history events")
 	require.Equal(t, original, blob.Data, "a refused blob is left as it was")
 }
@@ -243,13 +188,16 @@ func TestVisitAddTasksRequestTask(t *testing.T) {
 			require.NoError(t, err)
 			task := &adminservice.AddTasksRequest_Task{CategoryId: category, Blob: blob}
 
+			var calls atomic.Int32
 			var got []string
-			opts := AdminVisitOptions{Opaque: func(path string, data []byte) error {
+			opts := sealOpts(&calls)
+			opts.Opaque = func(path string, data []byte) error {
 				got = append(got, path+"="+string(data))
 				return nil
-			}}
+			}
 
-			require.NoError(t, visitAddTasksRequestTask(context.Background(), opts, "Task", task))
+			req := &adminservice.AddTasksRequest{Tasks: []*adminservice.AddTasksRequest_Task{task}}
+			require.NoError(t, VisitAdminPayloads(context.Background(), req, opts))
 			require.Len(t, got, 1)
 			require.Contains(t, got[0], "ChasmTaskInfo/Data=component")
 
@@ -278,17 +226,20 @@ func TestVisitAddTasksRequestTaskUndecodable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			want := proto.Clone(task)
 
+			var calls atomic.Int32
 			var got []string
-			opts := AdminVisitOptions{Opaque: func(path string, data []byte) error {
+			opts := sealOpts(&calls)
+			opts.Opaque = func(path string, data []byte) error {
 				got = append(got, path+"="+string(data))
 				return nil
-			}}
-			require.NoError(t, visitAddTasksRequestTask(context.Background(), opts, "Task", task))
-			require.Equal(t, []string{"Task/Blob=" + string(task.GetBlob().GetData())}, got)
+			}
+			req := &adminservice.AddTasksRequest{Tasks: []*adminservice.AddTasksRequest_Task{task}}
+			require.NoError(t, VisitAdminPayloads(context.Background(), req, opts))
+			require.Equal(t, []string{"Tasks[0]/Blob=" + string(task.GetBlob().GetData())}, got)
 			require.True(t, proto.Equal(want, task), "an opaque blob is left as it is")
 
 			opts.Opaque = func(string, []byte) error { return errors.New("refused") }
-			require.ErrorContains(t, visitAddTasksRequestTask(context.Background(), opts, "Task", task), "refused")
+			require.ErrorContains(t, VisitAdminPayloads(context.Background(), req, opts), "refused")
 		})
 	}
 }
@@ -327,7 +278,7 @@ func TestVisitAdminPayloadsScopesEachTaskToItsNamespace(t *testing.T) {
 		PayloadOptions: &proxy.VisitPayloadsOptions{
 			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
 				for _, p := range in {
-					id, ok := namespaceIDFrom(vctx)
+					id, ok := adminproxy.NamespaceIDFromContext(vctx)
 					require.True(t, ok, "payload %q visited without a namespace ID", p.GetData())
 					seen[string(p.GetData())] = id
 				}
@@ -365,7 +316,7 @@ func TestVisitAdminPayloadsScopesMutationsToTheirNamespace(t *testing.T) {
 		PayloadOptions: &proxy.VisitPayloadsOptions{
 			Visitor: func(vctx *proxy.VisitPayloadsContext, in []*common.Payload) ([]*common.Payload, error) {
 				for _, p := range in {
-					id, ok := namespaceIDFrom(vctx)
+					id, ok := adminproxy.NamespaceIDFromContext(vctx)
 					require.True(t, ok, "payload %q visited without a namespace ID", p.GetData())
 					seen[string(p.GetData())] = id
 				}
@@ -625,7 +576,10 @@ func TestVisitRunHistoryBlobWithoutRun(t *testing.T) {
 		Opaque: func(string, []byte) error { return nil },
 	}
 
-	require.NoError(t, visitRunHistoryBlob(context.Background(), opts, eventsOn(t, "temporal-sys-per-ns-tq", "start")))
+	resp := &adminservice.GetWorkflowExecutionRawHistoryV2Response{
+		HistoryBatches: []*common.DataBlob{eventsOn(t, "temporal-sys-per-ns-tq", "start")},
+	}
+	require.NoError(t, VisitAdminPayloads(context.Background(), resp, opts))
 	require.Nil(t, ref)
 }
 

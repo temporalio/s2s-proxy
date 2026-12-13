@@ -34,22 +34,9 @@ func anyWithPrefix(paths []string, prefix string) bool {
 	return slices.ContainsFunc(paths, func(p string) bool { return strings.HasPrefix(p, prefix) })
 }
 
-func TestVisitDescendsWithoutPrune(t *testing.T) {
+func TestVisitDescends(t *testing.T) {
 	seen := pathsSeen(t, "temporal.server.api.replication.v1.SyncActivityTaskAttributes", func(VisitType) Action { return Descend })
-	require.True(t, anyWithPrefix(seen, "SyncActivityTaskAttributes/Details/"), "control: details has children when not pruned")
-}
-
-func TestVisitPruneSkipsSubtreeOnly(t *testing.T) {
-	seen := pathsSeen(t, "temporal.server.api.replication.v1.SyncActivityTaskAttributes", func(vt VisitType) Action {
-		if vt.FullName() == syncActivityDetails {
-			return Prune
-		}
-		return Descend
-	})
-
-	require.Contains(t, seen, "SyncActivityTaskAttributes/Details")
-	require.False(t, anyWithPrefix(seen, "SyncActivityTaskAttributes/Details/"), "pruned field's children must not be visited")
-	require.True(t, anyWithPrefix(seen, "SyncActivityTaskAttributes/LastFailure"), "siblings after a pruned field must be visited")
+	require.True(t, anyWithPrefix(seen, "SyncActivityTaskAttributes/Details/"), "details' children are visited")
 }
 
 func TestVisitAbortSkipsLaterSiblings(t *testing.T) {
@@ -64,16 +51,14 @@ func TestVisitAbortSkipsLaterSiblings(t *testing.T) {
 	require.False(t, anyWithPrefix(seen, "SyncActivityTaskAttributes/LastFailure"), "Abort keeps the old stop-the-message behavior")
 }
 
-func TestVisitReportsCycles(t *testing.T) {
-	var cycles []protoreflect.FullName
-	Visit(messageDescriptor(t, "temporal.server.api.persistence.v1.StateMachineNode"), func(vt VisitType, _ VisitPath) Action {
-		if vt.Cycle {
-			cycles = append(cycles, vt.FullName())
-		}
-		return Descend
-	})
+// A message already on the path is not entered again, so a recursive type
+// does not recurse forever.
+func TestVisitStopsAtCycles(t *testing.T) {
+	seen := pathsSeen(t, "temporal.server.api.persistence.v1.StateMachineNode", func(VisitType) Action { return Descend })
 
-	require.Contains(t, cycles, protoreflect.FullName("temporal.server.api.persistence.v1.StateMachineNode"))
+	const recursive = "StateMachineNode/Children/StateMachineMap/MachinesById"
+	require.Contains(t, seen, recursive, "control: the recursive field is offered")
+	require.False(t, anyWithPrefix(seen, recursive+"/"), "the node type is not entered a second time")
 }
 
 func TestGoIdent(t *testing.T) {

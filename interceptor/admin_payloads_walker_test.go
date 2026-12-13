@@ -9,10 +9,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
+	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/proxy"
 	adminservice "go.temporal.io/server/api/adminservice/v1"
 	persistence "go.temporal.io/server/api/persistence/v1"
 	replication "go.temporal.io/server/api/replication/v1"
+	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/common/persistence/serialization"
 	"go.temporal.io/server/service/history/tasks"
 	"google.golang.org/protobuf/proto"
@@ -202,8 +204,21 @@ var opaqueFields = map[protoreflect.FullName]bool{
 	"temporal.server.api.common.v1.HistoryTask.blob":                                                true,
 }
 
+// unregisteredChasmTypeID is a CHASM component type ID no library registers,
+// standing in for a component this build does not know.
+var unregisteredChasmTypeID = chasm.GenerateTypeID("s2sproxy.test.unregistered")
+
+// componentMetadata is the metadata of a CHASM component node of typeID.
+func componentMetadata(typeID uint32) *persistence.ChasmNodeMetadata {
+	return &persistence.ChasmNodeMetadata{Attributes: &persistence.ChasmNodeMetadata_ComponentAttributes{
+		ComponentAttributes: &persistence.ChasmComponentAttributes{TypeId: typeID},
+	}}
+}
+
 // populateOpaque builds a fresh mt with only the opaque field at path set to
-// data, and returns it. The field is either bytes or a DataBlob.
+// data, and returns it. The field is either bytes or a DataBlob. A CHASM node's
+// data is only written for component and data nodes, so a node holding data is
+// made a component of a type this build does not know.
 func populateOpaque(mt protoreflect.MessageType, path leafPath, data []byte) protoreflect.Message {
 	root := mt.New()
 	m := root
@@ -212,6 +227,9 @@ func populateOpaque(mt protoreflect.MessageType, path leafPath, data []byte) pro
 	}
 
 	f := path[len(path)-1]
+	if node, ok := m.Interface().(*persistence.ChasmNode); ok {
+		node.Metadata = componentMetadata(unregisteredChasmTypeID)
+	}
 	if f.Kind() == protoreflect.BytesKind {
 		m.Set(f, protoreflect.ValueOfBytes(data))
 		return root
@@ -329,7 +347,16 @@ func TestVisitAdminPayloadsReportsOpaqueState(t *testing.T) {
 			},
 		},
 		ChasmNodes: map[string]*persistence.ChasmNode{
-			"root": {Data: &common.DataBlob{Data: []byte("chasm")}},
+			// A component of a type this build does not know.
+			"": {
+				Metadata: componentMetadata(unregisteredChasmTypeID),
+				Data:     &common.DataBlob{Data: []byte("unregistered")},
+			},
+			// A known component whose data does not decode as its type.
+			"activity": {
+				Metadata: componentMetadata(chasm.GenerateTypeID("activity.activity")),
+				Data:     &common.DataBlob{EncodingType: enums.ENCODING_TYPE_PROTO3, Data: []byte{0xff, 0xff, 0xff}},
+			},
 		},
 	}))
 
@@ -342,7 +369,7 @@ func TestVisitAdminPayloadsReportsOpaqueState(t *testing.T) {
 	}
 
 	require.NoError(t, VisitAdminPayloads(context.Background(), resp, opts))
-	require.ElementsMatch(t, []string{"deep", "chasm"}, got)
+	require.ElementsMatch(t, []string{"deep", "unregistered", "\xff\xff\xff"}, got)
 }
 
 func TestVisitAdminPayloadsDecodesHistoryTasks(t *testing.T) {

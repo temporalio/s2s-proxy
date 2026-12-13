@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -41,20 +40,14 @@ type (
 		funcSignature string
 		funcTrailer   string
 		handlers      []*Handler
-		check         func(VisitType, VisitPath, bool) (Action, error)
-		scope         func(string, protoreflect.MessageDescriptor) string
-		errs          []error
 		// used holds the packages the generated code names, which are the only
 		// ones it may import: types reached through getters are never named.
-		used         map[string]struct{}
-		extraImports map[string]struct{}
-		root         *Tree
-		inScopeVars  map[string]struct{}
+		used        map[string]struct{}
+		root        *Tree
+		inScopeVars map[string]struct{}
 		// blockFrees holds, per open Go block, the variable names to release
 		// when that block closes.
 		blockFrees [][]func()
-		// decls are written after the function, in the order they were added.
-		decls []string
 	}
 
 	importLine struct {
@@ -66,14 +59,9 @@ type (
 	Handler struct {
 		// Include returns whether to include this path during code generation.
 		Include func(VisitType, VisitPath) bool
-		// Prune stops the walk descending below a node this handler matched.
-		Prune bool
 		// Invocation returns a snippet of generated code. It is passed a variable
-		// holding the matched value and the path that matched.
-		Invocation func(string, VisitPath) string
-		// Scoped marks code that reads what a scope declares. A message is only
-		// scoped when a scoped handler sits below it. See SetScope.
-		Scoped bool
+		// holding the matched value.
+		Invocation func(string) string
 	}
 
 	Mode int
@@ -86,7 +74,6 @@ func NewEmitter(logger log.Logger, mode Mode) *Emitter {
 		packageName:   defaultPackageName,
 		funcSignature: defaultFuncSignature,
 		used:          make(map[string]struct{}),
-		extraImports:  make(map[string]struct{}),
 		root:          NewTree(),
 		inScopeVars:   map[string]struct{}{},
 	}
@@ -96,60 +83,11 @@ func (e *Emitter) SetPackageName(name string)        { e.packageName = name }
 func (e *Emitter) SetFunctionSignature(sig string)   { e.funcSignature = sig }
 func (e *Emitter) SetFunctionTrailer(trailer string) { e.funcTrailer = trailer }
 
-// AddDeclaration adds top-level code, written after the generated function.
-func (e *Emitter) AddDeclaration(code string) { e.decls = append(e.decls, code) }
-
-func (e *Emitter) AddHandler(include func(VisitType, VisitPath) bool, prune bool, invocation func(string, VisitPath) string) {
+func (e *Emitter) AddHandler(include func(VisitType, VisitPath) bool, invocation func(string) string) {
 	e.handlers = append(e.handlers, &Handler{
 		Include:    include,
-		Prune:      prune,
 		Invocation: invocation,
 	})
-}
-
-// AddScopedHandler is AddHandler for a handler whose code reads what a scope
-// declares. See SetScope.
-func (e *Emitter) AddScopedHandler(include func(VisitType, VisitPath) bool, prune bool, invocation func(string, VisitPath) string) {
-	e.AddHandler(include, prune, invocation)
-	e.handlers[len(e.handlers)-1].Scoped = true
-}
-
-// SetCheck installs a function offered every node after the handlers, with
-// whether any handler matched it. Cycle nodes are offered too, and only to it.
-// A non-Descend action overrides the handlers'; an error is collected, the node
-// is pruned, and Generate fails.
-func (e *Emitter) SetCheck(check func(VisitType, VisitPath, bool) (Action, error)) {
-	e.check = check
-}
-
-// SetScope installs a function offered every message the generated code
-// reaches, with the variable holding it, as long as a scoped handler sits below
-// the message. When it returns code, the message's subtree is emitted in a
-// block of its own that opens with that code, so whatever the code declares, a
-// narrower ctx above all, covers every handler below the message and nothing
-// beside it. Messages with only unscoped handlers below are never offered:
-// nothing there would use the declarations, and Go refuses unused variables.
-func (e *Emitter) SetScope(scope func(v string, md protoreflect.MessageDescriptor) string) {
-	e.scope = scope
-}
-
-// Err returns every error the check reported, sorted so the output is stable.
-func (e *Emitter) Err() error {
-	msgs := make([]string, 0, len(e.errs))
-	for _, err := range e.errs {
-		msgs = append(msgs, err.Error())
-	}
-	slices.Sort(msgs)
-
-	errs := make([]error, 0, len(msgs))
-	for _, m := range msgs {
-		errs = append(errs, errors.New(m))
-	}
-	return errors.Join(errs...)
-}
-
-func (e *Emitter) AddImport(s string) {
-	e.extraImports[s] = struct{}{}
 }
 
 func (e *Emitter) Visit(mt protoreflect.MessageType) {
@@ -157,14 +95,6 @@ func (e *Emitter) Visit(mt protoreflect.MessageType) {
 }
 
 func (e *Emitter) visit(obj VisitType, path VisitPath) Action {
-	if obj.Cycle {
-		if e.check != nil {
-			if _, err := e.check(obj, path, false); err != nil {
-				e.errs = append(e.errs, err)
-			}
-		}
-		return Descend
-	}
 	if e.mode == Gogo122Version && shouldIgnoreTypeIfDoesntExistIn122(obj.Descriptor) {
 		return Abort
 	}
@@ -174,40 +104,19 @@ func (e *Emitter) visit(obj VisitType, path VisitPath) Action {
 		tag.NewStringTag("path", path.String()),
 	)
 
-	action, matched := Descend, false
 	for _, handler := range e.handlers {
 		if handler.Include(obj, path) {
-			matched = true
 			pathCopy := make(VisitPath, len(path))
 			copy(pathCopy, path) // path is reused during the visitor / changes as it goes.
 			e.root.Insert(pathCopy, handler)
-			if handler.Prune {
-				action = Prune
-			}
 		}
 	}
 
-	if e.check != nil {
-		a, err := e.check(obj, path, matched)
-		if err != nil {
-			e.errs = append(e.errs, err)
-			return Prune
-		}
-		if a != Descend {
-			action = a
-		}
-	}
-
-	return action
+	return Descend
 }
 
-// Generate writes the generated source to out, or returns Err without writing
-// anything when the check reported problems.
+// Generate writes the generated source to out.
 func (e *Emitter) Generate(out io.Writer) error {
-	if err := e.Err(); err != nil {
-		return err
-	}
-
 	// The body goes first, into a buffer, because the imports are only known
 	// once it has been written.
 	var body bytes.Buffer
@@ -218,17 +127,13 @@ func (e *Emitter) Generate(out io.Writer) error {
 		writef(&body, "case *%s:\n", typ.GoQualifiedName())
 		if child := e.root.Children[typ.GoName()]; child != nil {
 			e.openBlock()
-			e.emitScoped(&body, "root", typ, child)
+			e.emit(&body, "root", child)
 			e.closeBlock()
 		}
 	}
 	writeln(&body, "}")
 	writeln(&body, e.funcTrailer)
 	writeln(&body, "}")
-	for _, d := range e.decls {
-		writeln(&body, "")
-		writeln(&body, d)
-	}
 
 	e.genPreamble(out)
 	_, err := out.Write(body.Bytes())
@@ -249,10 +154,6 @@ func (e *Emitter) genPreamble(out io.Writer) {
 		}
 		g := importGroup(imp)
 		groups[g] = append(groups[g], importLine{path: imp, text: fmt.Sprintf("%s %q", alias, imp)})
-	}
-	for imp := range e.extraImports {
-		g := importGroup(imp)
-		groups[g] = append(groups[g], importLine{path: imp, text: fmt.Sprintf("%q", imp)})
 	}
 
 	writeln(out, "import (")
@@ -323,36 +224,13 @@ func (e *Emitter) emit(out io.Writer, parentVar string, node *Tree) {
 			e.emitOneOfCases(out, "oneof", vt, node.Children[vt.GoName()])
 			writeln(out, "}")
 		default:
-			e.emitScoped(out, parentVar, vt, node.Children[vt.GoName()])
+			e.emit(out, parentVar, node.Children[vt.GoName()])
 		}
 	}
 
 	for _, h := range node.Handlers {
-		writeln(out, h.handler.Invocation(parentVar, h.path))
+		writeln(out, h.Invocation(parentVar))
 	}
-}
-
-// emitScoped emits node, the subtree of the message vt held in v, inside a
-// block opened by the scope's code when it has any for vt.
-func (e *Emitter) emitScoped(out io.Writer, v string, vt VisitType, node *Tree) {
-	md, ok := vt.AsMessage()
-	if !ok || e.scope == nil || !node.hasScoped() {
-		e.emit(out, v, node)
-		return
-	}
-
-	code := e.scope(v, md)
-	if code == "" {
-		e.emit(out, v, node)
-		return
-	}
-
-	writeln(out, "{")
-	writeln(out, code)
-	e.openBlock()
-	e.emit(out, v, node)
-	e.closeBlock()
-	writeln(out, "}")
 }
 
 func (e *Emitter) emitOneOfCases(out io.Writer, parentVar string, oneof VisitType, node *Tree) {

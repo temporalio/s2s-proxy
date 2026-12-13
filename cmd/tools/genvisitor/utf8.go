@@ -43,9 +43,8 @@ func buildUTF8(logger log.Logger) *Emitter {
 			}
 			return true
 		},
-		false,
 		// Generate code to handle the Failure field
-		func(varName string, _ VisitPath) string {
+		func(varName string) string {
 			return fmt.Sprintf(`if changed, err := repairInvalidUTF8InFailure(%s); err != nil || changed {
 				ret = ret || changed
 				if err != nil {
@@ -60,9 +59,6 @@ func buildUTF8(logger log.Logger) *Emitter {
 	// The emitter can translate back to gogo-based types, if it is configured with
 	// Mode=Gogo122Version.
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
-		if adminOnlyPackages[mt.Descriptor().ParentFile().Package()] {
-			return true
-		}
 		emitter.Visit(mt)
 		return true
 	})

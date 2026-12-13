@@ -14,14 +14,7 @@ type Tree struct {
 	// Children contains children of any of the Types (keyed by same key as Types)
 	Children map[string]*Tree
 	// Handlers are used by the Emitter for code generation.
-	Handlers []boundHandler
-}
-
-// boundHandler is a handler together with the path it matched, which the
-// handler's invocation may use when generating code.
-type boundHandler struct {
-	handler *Handler
-	path    VisitPath
+	Handlers []*Handler
 }
 
 func NewTree() *Tree {
@@ -41,25 +34,7 @@ func (t *Tree) Insert(path VisitPath, handler *Handler) {
 		}
 		current = current.Children[p.GoName()]
 	}
-	current.Handlers = append(current.Handlers, boundHandler{handler: handler, path: path})
-}
-
-// hasScoped reports whether a scoped handler sits at or below t.
-func (t *Tree) hasScoped() bool {
-	if t == nil {
-		return false
-	}
-	for _, h := range t.Handlers {
-		if h.handler.Scoped {
-			return true
-		}
-	}
-	for _, ch := range t.Children {
-		if ch.hasScoped() {
-			return true
-		}
-	}
-	return false
+	current.Handlers = append(current.Handlers, handler)
 }
 
 func (t *Tree) SortedTypes() []VisitType {
@@ -86,7 +61,7 @@ func (t *Tree) dump(out io.Writer, depth int) {
 	indent := string(spaces)
 
 	for _, h := range t.Handlers {
-		writef(out, "%s%s\n", indent, h.handler.Invocation("v", h.path))
+		writef(out, "%s%s\n", indent, h.Invocation("v"))
 	}
 
 	for f, ch := range t.Children {

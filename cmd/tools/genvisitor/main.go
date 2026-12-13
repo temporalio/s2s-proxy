@@ -9,26 +9,12 @@ import (
 	// Import to populate the protoregistry
 	_ "go.temporal.io/api/workflowservice/v1"
 	_ "go.temporal.io/server/api/adminservice/v1"
-	// Only the admin-payloads target wants these, for its system workflow
-	// inputs; see adminOnlyPackages.
-	_ "go.temporal.io/server/api/batch/v1"
-	_ "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/common/log"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
-
-// adminOnlyPackages are registered for the admin-payloads target alone. The
-// utf8 target walks every registered message, so it skips these to keep its
-// output what it was before they were imported.
-var adminOnlyPackages = map[protoreflect.FullName]bool{
-	"temporal.server.api.batch.v1":    true,
-	"temporal.server.api.schedule.v1": true,
-}
 
 func main() {
 	debugFlag := flag.Bool("debug", false, "enable debug logs to stderr")
 	dumpTree := flag.Bool("dump-tree", false, "print the tree of matched paths in the type hierarchy to stderr")
-	target := flag.String("target", "utf8", "what to generate: utf8 or admin-payloads")
 	out := flag.String("out", "", "write to this file instead of stdout; nothing is written if generation fails")
 	flag.Parse()
 
@@ -44,7 +30,7 @@ func main() {
 		dump = os.Stderr
 	}
 
-	src, err := generate(logger, *target, dump)
+	src, err := generate(logger, dump)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
