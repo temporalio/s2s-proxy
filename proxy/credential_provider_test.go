@@ -221,14 +221,14 @@ func TestCreateClientRejectsUnusableCredentials(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := createClient(t.Context(), "test", tc.cluster, "inbound", tc.provider)
+			_, err := createClient(t.Context(), "test", tc.cluster, "inbound", tc.provider, log.NewTestLogger())
 			require.ErrorContains(t, err, tc.wantError)
 		})
 	}
 
 	t.Run("default identity leaves a mux connection alone", func(t *testing.T) {
 		_, err := createClient(t.Context(), "test", config.ClusterDefinition{ConnectionType: config.ConnTypeMuxClient},
-			"inbound", auth.EmptyCredentialProvider{})
+			"inbound", auth.EmptyCredentialProvider{}, log.NewTestLogger())
 		require.NoError(t, err)
 	})
 
@@ -236,7 +236,7 @@ func TestCreateClientRejectsUnusableCredentials(t *testing.T) {
 		_, err := createClient(t.Context(), "test", config.ClusterDefinition{
 			ConnectionType: config.ConnTypeMuxClient,
 			Credentials:    &config.CredentialsConfig{Identity: config.CredentialIdentityStrip},
-		}, "inbound", auth.EmptyCredentialProvider{})
+		}, "inbound", auth.EmptyCredentialProvider{}, log.NewTestLogger())
 		require.NoError(t, err)
 	})
 }
