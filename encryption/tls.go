@@ -51,6 +51,8 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 	}
 
 	tlsConfig = auth.NewEmptyTLSConfig()
+	// Require a full handshake so mTLS clients prove key possession on every connection.
+	tlsConfig.SessionTicketsDisabled = true
 	if !serverConfig.SkipCAVerification {
 		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
 		tlsConfig.ClientCAs, err = fetchCACert(serverConfig.RemoteCAPath)
@@ -76,8 +78,7 @@ func GetServerTLSConfig(serverConfig TLSConfig, logger log.Logger) (tlsConfig *t
 		if len(tlsConfig.Certificates) > 0 {
 			err := hello.SupportsCertificate(&tlsConfig.Certificates[0])
 			if err != nil {
-				logger.Warn("Client does not support our certificate! Dumping config",
-					tag.Error(err), tag.NewStringTag("tlsConfig", fmt.Sprintf("%+v", tlsConfig)))
+				logger.Warn("Client does not support our certificate", tag.Error(err))
 			}
 		}
 		return nil, nil
