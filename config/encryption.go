@@ -54,8 +54,7 @@ type (
 	// Eligible payloads leaving for the peer are sealed and previously sealed
 	// payloads arriving from it are opened. With Failures, sealing covers the
 	// message and stack trace as well. The built-in temporal-system namespace
-	// is exempt from sealing and failure encoding. Its previously sealed
-	// payloads can still be opened.
+	// is exempt from sealing and failure encoding.
 	//
 	// Payloads are sealed with a data encryption key (DEK), which is itself
 	// wrapped by a key encryption key (KEK) held in a cloud KMS or an extension
