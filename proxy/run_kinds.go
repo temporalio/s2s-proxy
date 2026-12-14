@@ -83,6 +83,8 @@ func newRunKinds(names *namespaceNames, local, sender runDescriber, size int, ob
 func (k *runKinds) SystemRun(ctx context.Context, r interceptor.RunRef, sealing bool) (bool, error) {
 	// Everything that can be decided from the ref alone is, so a connection
 	// whose runs are all decided here never needs to resolve a namespace.
+	// Sealing skips temporal-system before classification. The shortcut lets
+	// opening recognize nested payloads from older peers without a lookup.
 	if r.NamespaceID == primitives.SystemNamespaceID {
 		return true, nil
 	}
