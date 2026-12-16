@@ -8,7 +8,22 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/server/api/adminservice/v1"
+	"go.temporal.io/server/common/primitives"
 )
+
+func TestSystemNamespaceScope(t *testing.T) {
+	ctx := t.Context()
+	require.False(t, isSystemNamespace(ctx))
+	system := context.WithValue(ctx, NamespaceKey, primitives.SystemLocalNamespace)
+	require.True(t, isSystemNamespace(system))
+	require.True(t, isSystemNamespace(withNamespaceID(system, "")))
+	systemID := withNamespaceID(ctx, primitives.SystemNamespaceID)
+	require.True(t, isSystemNamespace(systemID))
+	require.True(t, isSystemNamespace(withNamespaceID(systemID, "")))
+	userID := withNamespaceID(system, "user-id")
+	require.False(t, isSystemNamespace(userID))
+	require.False(t, isSystemNamespace(withNamespaceID(userID, "")))
+}
 
 func TestStampNamespace(t *testing.T) {
 	t.Run("puts the request's namespace on the handler's context", func(t *testing.T) {

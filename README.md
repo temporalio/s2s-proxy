@@ -87,6 +87,11 @@ Local and remote namespace names and search attributes can be renamed through th
 namespace confirm to what it should be on the remote. This skips the step of renaming the namespace by doing it
 in-flight as it migrates.
 
+### Hand over namespaces between clusters with different failover version increments
+When clusters use different failover version increments, the proxy can rewrite namespace failover versions during
+a handover so each cluster recognizes the versions it owns. See
+[Namespace failover version rewrite](docs/namespace-failover-version-rewrite.md).
+
 ### Adapt between different versions of Temporal
 We will be keeping the Proxy updated with translations between modern versions of Temporal. The most notable 
 recent incompatibility between servers is the switch from GoGo protobufs to Go-GRPC's reference protobufs.

@@ -51,17 +51,72 @@ type (
 	// EncryptionConfig configures envelope encryption of the payloads crossing
 	// the connection: workflow and operator calls, sealed per namespace, and
 	// admin calls including replication streams, sealed under Replication.
-	// Payloads leaving for the peer are sealed and payloads arriving from it are
-	// opened, so the peer only ever holds sealed data. With Failures, that
-	// includes the message and stack trace of failures.
+	// Eligible payloads leaving for the peer are sealed and previously sealed
+	// payloads arriving from it are opened. With Failures, sealing covers the
+	// message and stack trace as well. The built-in temporal-system namespace
+	// is exempt from sealing and failure encoding.
 	//
 	// Payloads are sealed with a data encryption key (DEK), which is itself
 	// wrapped by a key encryption key (KEK) held in a cloud KMS or an extension
 	// server. Default, Replication, and Overrides are validated whether or not
 	// Enabled is set, so a broken policy gets reported before someone switches
 	// it on.
+	//
+	// With SystemWorkflows, runs on the server's reserved per-namespace task
+	// queues outside temporal-system keep what the peer needs after handover
+	// readable. The remaining payloads on those runs are sealed whole.
+	// Readable fields include the payloads of the server message types the
+	// proxy lists, SDK marker details,
+	// activity results and heartbeat details, the input of the signals the
+	// server sends its own runs (sync-validation-status), and the memo keys
+	// the server writes and reads itself (ScheduleInfo, batch_operation_*,
+	// WorkerDeploymentMemo). Customer payloads nested inside the readable ones,
+	// such as the input of the workflow a schedule starts, stay sealed, and so
+	// do customer failures nested inside them when Failures is set, and their
+	// own failures' text. Other memo keys are customer data and are sealed.
+	// Each payload sealed whole is counted in
+	// enc_system_payloads_sealed_total, by reason: unlisted_type,
+	// unlisted_position, or undecodable for a listed type the proxy cannot
+	// decode. A server upgrade that adds a
+	// system workflow type makes that workflow fail on the peer after a
+	// handover until the proxy lists it. Search attributes stay readable, as
+	// for every run, and so do the details of a serverless compute provider or
+	// scaler in a worker deployment's compute config, which the server reads.
+	// SystemWorkflows also opens nested payloads sealed by an older proxy in
+	// temporal-system.
+	// Telling those runs apart takes the admin service's
+	// GetWorkflowExecutionRawHistoryV2, which reads a run's started event and is
+	// one of the few calls a namespace in handover still answers, and
+	// DescribeNamespace when a run's namespace has to be looked up. Both go to
+	// the local cluster with the credentials the proxy uses there, the same as
+	// namespace resolution, so with SystemWorkflows on those credentials must
+	// allow both. When opening and the local raw history lookup fails, the
+	// proxy asks the sender for the first history batch. The peer connection
+	// must allow GetWorkflowExecutionRawHistoryV2. The sender's answer is
+	// cached only for opening. If both clusters report that the run is
+	// missing, the proxy uses ordinary decryption and lets the target handle
+	// the task. Other failures on both lookups fail the message. When
+	// local.credentials.identity is "proxy" or "strip", the proxy checks
+	// local permissions at startup and refuses to start if either call is denied.
+	// Under "default" the caller's credentials are forwarded, which do not exist
+	// at startup, so nothing is checked. CHASM (V2) schedules are not supported
+	// yet. An older proxy, or one with SystemWorkflows off, cannot open the
+	// nested payloads sealed inside system payloads, so turn it on for the
+	// receiving proxy before the sending one, and once system runs have
+	// replicated, don't roll the receiving proxy back or turn it off there. The
+	// server protos the proxy is built with must be at least as new as the
+	// servers on both sides: a system payload with fields or types the proxy
+	// does not know is sealed whole, counted as undecodable, so a run whose
+	// worker reads it fails on the peer after a handover, and when opening it
+	// is passed to the local cluster unopened, counted in
+	// enc_nested_open_skipped_total. A listed type an older server wrote with
+	// fields since removed is sealed whole the same way. That
+	// counter also counts payloads the peer sealed whole for being unlisted,
+	// since opening runs the nested visit over what it just opened, so a rise
+	// there alongside enc_system_payloads_sealed_total on the peer is expected.
 	EncryptionConfig struct {
 		// Seal payloads leaving for the peer, which requires Default to be set.
+		// The built-in temporal-system namespace is exempt from sealing.
 		// Opening does not depend on it: with Enabled off but Default still set,
 		// nothing new is sealed while payloads sealed earlier still open
 		Enabled bool `yaml:"enabled"`
@@ -71,6 +126,12 @@ type (
 		// must restore them, so upgrade it first: one that does not leaves the
 		// "Encoded failure" placeholder in place of the message
 		Failures bool `yaml:"failures,omitempty"`
+		// Preserve server-readable payloads in system workflows outside
+		// temporal-system. Requires Default. With SystemWorkflows off, eligible
+		// workflows use ordinary sealing without a run lookup. Opening can also
+		// use this setting to read nested payloads sealed by older peers, so turn
+		// it on for the receiving proxy first.
+		SystemWorkflows bool `yaml:"systemWorkflows,omitempty"`
 		// How sealed payloads are bound to their namespace through AES-GCM additional
 		// data: "off", "permissive", or "strict". Required whenever Default is set,
 		// because the right mode depends on whether payloads sealed without a binding
@@ -143,6 +204,13 @@ func (e *EncryptionConfig) Validate() error {
 				return errors.New("requires encryption to be enabled")
 			case on && slices.Contains(e.AlreadySealedEncodings, "json/plain"):
 				return errors.New(`cannot be used with "json/plain" in alreadySealedEncodings, which would send encoded failures unsealed`)
+			}
+
+			return nil
+		}),
+		validation.Field("systemWorkflows", e.SystemWorkflows, func(on bool) error {
+			if on && e.Default == nil {
+				return errors.New("requires keys to be configured in default")
 			}
 
 			return nil

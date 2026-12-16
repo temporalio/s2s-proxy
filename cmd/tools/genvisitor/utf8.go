@@ -60,6 +60,9 @@ func buildUTF8(logger log.Logger) *Emitter {
 	// The emitter can translate back to gogo-based types, if it is configured with
 	// Mode=Gogo122Version.
 	protoregistry.GlobalTypes.RangeMessages(func(mt protoreflect.MessageType) bool {
+		if adminOnlyPackages[mt.Descriptor().ParentFile().Package()] {
+			return true
+		}
 		emitter.Visit(mt)
 		return true
 	})

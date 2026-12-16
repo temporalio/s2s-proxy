@@ -243,6 +243,20 @@ func TestEncryptionConfigValidate(t *testing.T) {
 			},
 		},
 		{
+			name: "systemWorkflows requires keys",
+			cfg:  EncryptionConfig{SystemWorkflows: true},
+			want: validation.Errors{
+				{Field: "systemWorkflows", Message: "requires keys to be configured in default"},
+			},
+		},
+		{
+			name: "systemWorkflows with keys, sealing or not",
+			cfg: func() EncryptionConfig {
+				p := validPolicy()
+				return EncryptionConfig{SystemWorkflows: true, Default: &p, NamespaceBinding: NamespaceBindingOff}
+			}(),
+		},
+		{
 			name: "negative cache size",
 			cfg:  EncryptionConfig{CacheSize: -1},
 			want: validation.Errors{

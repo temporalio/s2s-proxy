@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"go.temporal.io/proxy/pkg/validation"
+	"go.temporal.io/server/common/primitives"
 
 	"github.com/temporalio/s2s-proxy/collect"
 	"github.com/temporalio/s2s-proxy/encryption"
@@ -13,20 +14,21 @@ import (
 // Looking for examples? Check ./develop/sample-cluster-conn-config.yaml
 type (
 	ClusterConnConfig struct {
-		Name                         string              `yaml:"name"`
-		Local                        ClusterDefinition   `yaml:"local"`
-		Remote                       ClusterDefinition   `yaml:"remote"`
-		ReplicationEndpoint          string              `yaml:"replicationEndpoint"`
-		FVITranslation               IntMapping          `yaml:"failoverVersionIncrementTranslation"`
-		ACLPolicy                    *ACLPolicy          `yaml:"aclPolicy"`
-		NamespaceTranslation         StringTranslator    `yaml:"namespaceTranslation"`
-		SearchAttributeTranslation   SATranslationConfig `yaml:"searchAttributeTranslation"`
-		CustomSearchAttributeAliases CustomSAAliasConfig `yaml:"customSearchAttributeAliases"`
-		RemoteClusterHealthCheck     HealthCheckConfig   `yaml:"remoteClusterHealthCheck"`
-		LocalClusterHealthCheck      HealthCheckConfig   `yaml:"localClusterHealthCheck"`
-		ShardCountConfig             ShardCountConfig    `yaml:"shardCount"`
-		MemberlistConfig             *MemberlistConfig   `yaml:"memberlist"`
-		EncryptionConfig             EncryptionConfig    `yaml:"encryption"`
+		Name                            string                          `yaml:"name"`
+		Local                           ClusterDefinition               `yaml:"local"`
+		Remote                          ClusterDefinition               `yaml:"remote"`
+		ReplicationEndpoint             string                          `yaml:"replicationEndpoint"`
+		NamespaceFailoverVersionRewrite NamespaceFailoverVersionRewrite `yaml:"namespaceFailoverVersionRewrite"`
+		FVITranslation                  IntMapping                      `yaml:"failoverVersionIncrementTranslation"`
+		ACLPolicy                       *ACLPolicy                      `yaml:"aclPolicy"`
+		NamespaceTranslation            StringTranslator                `yaml:"namespaceTranslation"`
+		SearchAttributeTranslation      SATranslationConfig             `yaml:"searchAttributeTranslation"`
+		CustomSearchAttributeAliases    CustomSAAliasConfig             `yaml:"customSearchAttributeAliases"`
+		RemoteClusterHealthCheck        HealthCheckConfig               `yaml:"remoteClusterHealthCheck"`
+		LocalClusterHealthCheck         HealthCheckConfig               `yaml:"localClusterHealthCheck"`
+		ShardCountConfig                ShardCountConfig                `yaml:"shardCount"`
+		MemberlistConfig                *MemberlistConfig               `yaml:"memberlist"`
+		EncryptionConfig                EncryptionConfig                `yaml:"encryption"`
 	}
 
 	StringTranslator struct {
@@ -55,6 +57,8 @@ type (
 		// Credentials controls which identity calls on this connection present to the cluster.
 		// Only the local cluster definition supports it.
 		Credentials *CredentialsConfig `yaml:"credentials"`
+		// Keepalive configures HTTP/2 keepalive on the gRPC client and server built from this definition.
+		Keepalive *KeepaliveConfig `yaml:"keepalive"`
 	}
 
 	CredentialsConfig struct {
@@ -120,12 +124,22 @@ func (c ClusterDefinition) CredentialIdentity() CredentialIdentity {
 	return c.Credentials.Identity
 }
 
-// Validate reports problems in this connection's config. Only the encryption
-// and credentials blocks are covered so far; the checks NewProxy makes inline could move here.
+// Validate reports problems in this connection's encryption, namespace
+// translation, credentials, and keepalive configuration.
 func (c *ClusterConnConfig) Validate() error {
 	return validation.Validate(
 		"",
 		validation.Nested("encryption", &c.EncryptionConfig),
+		validation.Nested("local.keepalive", c.Local.Keepalive),
+		validation.Nested("remote.keepalive", c.Remote.Keepalive),
+		validation.Field("namespaceTranslation.mappings", c.NamespaceTranslation.Mappings, func(mappings []StringMapping) error {
+			for _, mapping := range mappings {
+				if (mapping.Local == primitives.SystemLocalNamespace) != (mapping.Remote == primitives.SystemLocalNamespace) {
+					return fmt.Errorf("cannot translate namespace %q to or from a different namespace", primitives.SystemLocalNamespace)
+				}
+			}
+			return nil
+		}),
 		validation.Field("local.credentials.identity", c.Local, func(local ClusterDefinition) error {
 			switch identity := local.CredentialIdentity(); identity {
 			case CredentialIdentityDefault, CredentialIdentityStrip:

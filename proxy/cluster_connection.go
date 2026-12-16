@@ -188,7 +188,7 @@ func newClusterConnection(
 	}
 
 	cc.outboundClient.encryptors, cc.inboundClient.encryptors, err = newEncryptors(lifetime, connConfig.EncryptionConfig,
-		nsTranslations, cc.inboundClient.conn, extensions, cc.loggers.Get(LogClusterConnection))
+		nsTranslations, cc.inboundClient.conn, cc.outboundClient.conn, connConfig.Local.CredentialIdentity(), extensions, cc.loggers.Get(LogClusterConnection))
 	if err != nil {
 		return nil, err
 	}
@@ -240,9 +240,10 @@ func newClusterConnection(
 		nsTranslations:             nsTranslations.Inverse(),
 		saTranslations:             saTranslations.Inverse(),
 		overrides: AdminServiceOverrides{
-			FVI:                          connConfig.FVITranslation.Local,
-			ReplicationEndpoint:          connConfig.ReplicationEndpoint,
-			CustomSearchAttributeAliases: connConfig.CustomSearchAttributeAliases,
+			FVI:                             connConfig.FVITranslation.Local,
+			RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled,
+			ReplicationEndpoint:             connConfig.ReplicationEndpoint,
+			CustomSearchAttributeAliases:    connConfig.CustomSearchAttributeAliases,
 		},
 		// TODO: There is no test checking that ACLPolicy isn't accidentally dropped
 		aclPolicy:         connConfig.ACLPolicy,
@@ -267,7 +268,7 @@ func newClusterConnection(
 		callerNamesLocalNamespaces: true,
 		nsTranslations:             nsTranslations,
 		saTranslations:             saTranslations,
-		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote},
+		overrides:                  AdminServiceOverrides{FVI: connConfig.FVITranslation.Remote, RewriteNamespaceFailoverVersion: connConfig.NamespaceFailoverVersionRewrite.Enabled},
 		shardCountConfig:           connConfig.ShardCountConfig,
 		loggers:                    cc.loggers,
 		shardManager:               cc.shardManager,
@@ -281,6 +282,13 @@ func newClusterConnection(
 
 	return cc, nil
 }
+
+// runKindsCacheSize bounds how many runs' kinds a connection remembers.
+const runKindsCacheSize = 10000
+
+// newAdminEncryptor builds the admin encryptors. It is a variable so tests can
+// see the config newEncryptors assembles.
+var newAdminEncryptor = interceptor.NewAdminEncryptor
 
 // newEncryptors builds the encryptors for each side of a connection, a payload
 // and an admin encryptor apiece, or zero values when cfg names no keys. All of
@@ -311,7 +319,8 @@ func newEncryptors(
 	lifetime context.Context,
 	cfg config.EncryptionConfig,
 	nsTranslations collect.StaticBiMap[string, string],
-	local grpc.ClientConnInterface,
+	local, remote grpc.ClientConnInterface,
+	identity config.CredentialIdentity,
 	extensions extension.Connections,
 	logger log.Logger,
 ) (outbound, inbound connEncryptors, err error) {
@@ -338,9 +347,32 @@ func newEncryptors(
 	}
 	binding := vault.NewBindingMeter()
 
+	// Classifying runs needs names even when nothing is bound, so names always
+	// exists; the binder only gets it when binding is on. With system
+	// workflows on, runs are classified whether or not this side seals,
+	// because opening a system run's outer payload visits the customer
+	// payloads nested in it.
+	localClient := workflowservice.NewWorkflowServiceClient(local)
+	runNames := newNamespaceNames(localClient)
 	var names interceptor.NamespaceResolver
 	if cfg.NamespaceBinding != config.NamespaceBindingOff {
-		names = newNamespaceNames(workflowservice.NewWorkflowServiceClient(local))
+		names = runNames
+	}
+	runObserver := newRunObserver(logger)
+	var runs interceptor.RunClassifier
+	if cfg.SystemWorkflows {
+		// Use the underlying peer connection: opening the raw-history response
+		// here would invoke the classifier that's waiting for it.
+		sender := adminservice.NewAdminServiceClient(remote)
+		kinds := newRunKinds(runNames, adminservice.NewAdminServiceClient(local), sender, runKindsCacheSize, runObserver)
+		// Only the proxy's own credentials, or none, can be checked now: by
+		// default the lookups carry the caller's, and there is no caller yet.
+		if identity != config.CredentialIdentityDefault {
+			if err := kinds.check(lifetime, logger); err != nil {
+				return connEncryptors{}, connEncryptors{}, errors.Join(err, v.Close())
+			}
+		}
+		runs = kinds
 	}
 
 	side := func(reverse bool) (connEncryptors, error) {
@@ -359,11 +391,13 @@ func newEncryptors(
 			return connEncryptors{}, err
 		}
 
-		admin, err := interceptor.NewAdminEncryptor(interceptor.AdminEncryptorConfig{
+		admin, err := newAdminEncryptor(interceptor.AdminEncryptorConfig{
 			EncryptorConfig:      ec,
 			AllowOpaquePlaintext: cfg.AllowOpaquePlaintext,
 			Observer:             observer,
 			Namespaces:           names,
+			Runs:                 runs,
+			RunObserver:          runObserver,
 			StrictNamespaces:     cfg.NamespaceBinding == config.NamespaceBindingStrict,
 			NamespaceObserver:    newNamespaceObserver(logger),
 			VisitErrors:          newVisitErrorObserver(logger),
@@ -444,6 +478,10 @@ func createClient(
 		}
 	default:
 		return nil, fmt.Errorf("%s client: unsupported credentials identity %q", directionLabel, identity)
+	}
+	if ka := transportCfg.ClientKeepalive(); ka != nil {
+		params := ka.Parameters()
+		clientOptions.Keepalive = &params
 	}
 
 	switch transportCfg.ConnectionType {
@@ -651,6 +689,7 @@ func makeServerOptions(c serverConfiguration, tlsConfig encryption.TLSConfig) ([
 		grpc.ChainUnaryInterceptor(unaryInterceptors...),
 		grpc.ChainStreamInterceptor(streamInterceptors...),
 	}
+	opts = append(opts, serverKeepaliveOptions(c.clusterDefinition.ServerKeepalive())...)
 
 	if tlsConfig.IsEnabled() {
 		c.loggers.Get(LogTLSHandshake).Info("TLS is enabled", tag.NewStringTag("direction", c.directionLabel),
@@ -667,6 +706,20 @@ func makeServerOptions(c serverConfiguration, tlsConfig encryption.TLSConfig) ([
 	}
 
 	return opts, nil
+}
+
+// serverKeepaliveOptions returns the gRPC server options for ka. With ka nil, or its enforcement policy nil, it adds
+// nothing for that part, so grpc-go's defaults apply: the server pings an idle client after 2h, and accepts at most one
+// client ping every 5m, only while a stream is open.
+func serverKeepaliveOptions(ka *config.ServerKeepaliveConfig) []grpc.ServerOption {
+	if ka == nil {
+		return nil
+	}
+	opts := []grpc.ServerOption{grpc.KeepaliveParams(ka.Parameters())}
+	if ka.EnforcementPolicy != nil {
+		opts = append(opts, grpc.KeepaliveEnforcementPolicy(ka.EnforcementPolicy.Policy()))
+	}
+	return opts
 }
 
 // stampAndTranslate returns [interceptor.StampNamespace] and translate in the

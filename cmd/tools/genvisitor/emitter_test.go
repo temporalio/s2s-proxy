@@ -208,3 +208,21 @@ func TestEmitterSkipsScopeWithoutScopedHandlers(t *testing.T) {
 	require.NotContains(t, out, "scope(")
 	require.Contains(t, out, "GetLastHeartbeatDetails()", "the handlers are still emitted")
 }
+
+// Heartbeat details reach the payload visitor as a bare Payloads, so the
+// generated code tags them on the context, and nothing else beside them.
+func TestHeartbeatDetailsAreTagged(t *testing.T) {
+	out := generatePayloads(t, adminPayloadTables)
+
+	require.Regexp(t, `GetLastHeartbeatDetails\(\)\n\t+if err := visitMessage\(withHeartbeatDetails\(ctx\), opts, `, out)
+	require.Regexp(t, `GetDetails\(\)\n\t+if err := visitMessage\(withHeartbeatDetails\(ctx\), opts, `, out)
+	require.Regexp(t, `GetLastFailure\(\)\n\t+if err := visitMessage\(ctx, opts, `, out)
+}
+
+func TestBuildPayloadsRejectsUnknownHeartbeatDetails(t *testing.T) {
+	tables := cloneTables(adminPayloadTables)
+	tables.HeartbeatDetails["temporal.server.api.replication.v1.SyncActivityTaskAttributes.no_such_field"] = true
+
+	_, err := buildPayloads(log.NewNoopLogger(), tables)
+	require.Error(t, err)
+}
