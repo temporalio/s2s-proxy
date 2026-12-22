@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/api/command/v1"
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/server/common/api"
 	"go.temporal.io/server/common/log"
 	"google.golang.org/grpc"
@@ -218,4 +221,69 @@ func testNamespaceAccessControl(t *testing.T, objCases []objCase) {
 func TestNamespaceAccessControl(t *testing.T) {
 	testNamespaceAccessControl(t, generateNamespaceObjCases())
 	testNamespaceAccessControl(t, generateNamespaceReplicationMessages())
+}
+
+// Commands that leave their namespace empty target the namespace of the request. The ACL must allow them when the
+// request namespace is allowed, and still deny a request whose own namespace is not allowed.
+func TestNamespaceAccessControlEmptyCommandNamespace(t *testing.T) {
+	respond := func(requestNS, commandNS string) *workflowservice.RespondWorkflowTaskCompletedRequest {
+		return &workflowservice.RespondWorkflowTaskCompletedRequest{
+			Namespace: requestNS,
+			Commands: []*command.Command{
+				{
+					CommandType: enums.COMMAND_TYPE_START_CHILD_WORKFLOW_EXECUTION,
+					Attributes: &command.Command_StartChildWorkflowExecutionCommandAttributes{
+						StartChildWorkflowExecutionCommandAttributes: &command.StartChildWorkflowExecutionCommandAttributes{
+							Namespace:  commandNS, //nolint:staticcheck // deprecated upstream but still sent by the Java SDK
+							WorkflowId: "child",
+						},
+					},
+				},
+				{
+					CommandType: enums.COMMAND_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION,
+					Attributes: &command.Command_SignalExternalWorkflowExecutionCommandAttributes{
+						SignalExternalWorkflowExecutionCommandAttributes: &command.SignalExternalWorkflowExecutionCommandAttributes{
+							Namespace:  commandNS, //nolint:staticcheck // deprecated upstream but still sent by the Java SDK
+							SignalName: "sig",
+						},
+					},
+				},
+				{
+					CommandType: enums.COMMAND_TYPE_REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION,
+					Attributes: &command.Command_RequestCancelExternalWorkflowExecutionCommandAttributes{
+						RequestCancelExternalWorkflowExecutionCommandAttributes: &command.RequestCancelExternalWorkflowExecutionCommandAttributes{
+							Namespace: commandNS, //nolint:staticcheck // deprecated upstream but still sent by the Java SDK
+						},
+					},
+				},
+			},
+		}
+	}
+	cases := []struct {
+		name       string
+		allowed    []string
+		requestNS  string
+		commandNS  string
+		expAllowed bool
+	}{
+		{name: "empty command namespace", allowed: []string{"ns1"}, requestNS: "ns1", commandNS: "", expAllowed: true},
+		{name: "same command namespace", allowed: []string{"ns1"}, requestNS: "ns1", commandNS: "ns1", expAllowed: true},
+		{name: "other command namespace", allowed: []string{"ns1"}, requestNS: "ns1", commandNS: "ns2", expAllowed: false},
+		{name: "request namespace not allowed", allowed: []string{"ns1"}, requestNS: "ns2", commandNS: "", expAllowed: false},
+		{name: "no ACL", allowed: nil, requestNS: "ns2", commandNS: "", expAllowed: true},
+	}
+
+	info := &grpc.UnaryServerInfo{FullMethod: api.WorkflowServicePrefix + "RespondWorkflowTaskCompleted"}
+	handler := func(context.Context, any) (any, error) { return nil, nil }
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			i := NewAccessControlInterceptor(log.NewTestLogger(), nil, nil, c.allowed)
+			_, err := i.Intercept(context.Background(), respond(c.requestNS, c.commandNS), info, handler)
+			if c.expAllowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "PermissionDenied")
+			}
+		})
+	}
 }
